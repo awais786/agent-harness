@@ -13,11 +13,12 @@ Only the exception's type is recorded: its message could contain secrets.
 """
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Self
 
+from agent_harness.core.actions import ActionFunction, ActionRegistry
 from agent_harness.core.enums import ActorKind, EventType, RunState
 from agent_harness.core.errors import AgentDisabledError, AgentNotFoundError
 from agent_harness.core.events import record_event
@@ -36,6 +37,7 @@ class Harness:
 
     def __init__(self, store: Store) -> None:
         self.store = store
+        self.actions = ActionRegistry(store)
 
     @classmethod
     def sqlite(cls, path: str | Path) -> Self:
@@ -100,6 +102,37 @@ class Harness:
             updated = found[0].model_copy(update={"enabled": enabled})
             tx.agents.update(updated)
             return updated
+
+    # --- actions -------------------------------------------------------------------------
+
+    def action[F: ActionFunction](
+        self,
+        name: str | None = None,
+        *,
+        version: int = 1,
+        description: str | None = None,
+        timeout_seconds: float | None = None,
+        policy: str | None = None,
+        enabled: bool = True,
+    ) -> Callable[[F], F]:
+        """Decorator registering an async function as an action (see `core.actions`).
+
+        Returns the function unchanged: registration doesn't wrap or expose it to agents.
+        """
+
+        def decorator(function: F) -> F:
+            self.actions.register(
+                function,
+                name=name,
+                version=version,
+                description=description,
+                timeout_seconds=timeout_seconds,
+                policy=policy,
+                enabled=enabled,
+            )
+            return function
+
+        return decorator
 
     # --- runs ------------------------------------------------------------------------
 

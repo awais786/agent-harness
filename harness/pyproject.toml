@@ -1,0 +1,77 @@
+[project]
+name = "agent-harness"
+version = "0.1.0.dev0"
+description = "Execution-control layer for AI agents: policy, approvals, idempotency, reconciliation and verification."
+readme = "README.md"
+license = "MIT"
+authors = [{ name = "Awais Qureshi" }]
+requires-python = ">=3.12"
+dependencies = []
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Typing :: Typed",
+]
+
+[project.urls]
+Repository = "https://github.com/awais786/agent-harness"
+
+[dependency-groups]
+dev = [
+    "mypy>=1.13",
+    "pytest>=8.3",
+    "pytest-cov>=6.0",
+    "ruff>=0.8",
+]
+
+[build-system]
+requires = ["uv_build>=0.11.25,<0.12.0"]
+build-backend = "uv_build"
+
+# --- ruff -----------------------------------------------------------------
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = [
+    "E", "W",   # pycodestyle
+    "F",        # pyflakes
+    "I",        # isort
+    "B",        # bugbear
+    "UP",       # pyupgrade
+    "SIM",      # simplify
+    "ASYNC",    # async pitfalls
+    "S",        # bandit (security)
+    "RUF",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101"]  # assert is fine in tests
+
+# --- mypy -----------------------------------------------------------------
+[tool.mypy]
+python_version = "3.12"
+files = ["src", "tests"]
+# Strict for the whole package; CLAUDE.md requires it at least for core.
+# Note: `strict` inside [[tool.mypy.overrides]] is not scoped per module (verified with mypy 2.4),
+# so relax individual connector modules with specific flags if ever needed.
+strict = true
+
+# --- pytest / coverage ----------------------------------------------------
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers --strict-config"
+markers = [
+    "reliability: reliability scenarios from spec section 12 (H-21)",
+]
+
+[tool.coverage.run]
+source = ["agent_harness"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = false

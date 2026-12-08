@@ -18,6 +18,17 @@ The agent decides *what* it wants to do; the harness decides *whether and how* r
 - **Architecture decisions:** [docs/decisions/](docs/decisions/) (ADR-01 to ADR-08, accepted)
 - **Tickets:** [docs/agent-harness-tickets.md](docs/agent-harness-tickets.md), tracked as [GitHub issues](../../issues) across milestones M0–M8
 - **Contributor and agent rules:** [CLAUDE.md](CLAUDE.md)
+- **Contributing:** [CONTRIBUTING.md](CONTRIBUTING.md) · **Security:** [SECURITY.md](SECURITY.md)
+
+## Development
+
+```bash
+cd harness
+uv sync
+uv run pytest
+```
+
+See [harness/README.md](harness/README.md) for lint and type checks.
 
 ## Planned releases
 

@@ -156,6 +156,7 @@ class EventType(StrEnum):
     ACTION_COMPLETED = "action.completed"
     ACTION_FAILED = "action.failed"
     ACTION_OUTCOME_UNKNOWN = "action.outcome_unknown"
+    ACTION_CANCELLED = "action.cancelled"
 
     VERIFICATION_PASSED = "verification.passed"
     VERIFICATION_FAILED = "verification.failed"

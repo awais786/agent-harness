@@ -46,6 +46,7 @@ from agent_harness.core.enums import (
 )
 
 __all__ = [
+    "HARNESS_ACTOR",
     "ActionDefinition",
     "ActionExecution",
     "Agent",
@@ -111,6 +112,9 @@ class Principal(_Model):
     id: Annotated[str, StringConstraints(min_length=1, max_length=128)]
     channel: Channel | None = None
 
+
+HARNESS_ACTOR = Principal(kind=ActorKind.SYSTEM, id="harness")
+"""The actor recorded for changes the harness makes on its own."""
 
 # --- agents and runs -----------------------------------------------------------
 

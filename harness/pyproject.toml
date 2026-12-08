@@ -6,7 +6,9 @@ readme = "README.md"
 license = "MIT"
 authors = [{ name = "Awais Qureshi" }]
 requires-python = ">=3.12"
-dependencies = []
+dependencies = [
+    "pydantic>=2.10",
+]
 classifiers = [
     "Development Status :: 2 - Pre-Alpha",
     "Programming Language :: Python :: 3",
@@ -59,6 +61,12 @@ files = ["src", "tests"]
 # Note: `strict` inside [[tool.mypy.overrides]] is not scoped per module (verified with mypy 2.4),
 # so relax individual connector modules with specific flags if ever needed.
 strict = true
+plugins = ["pydantic.mypy"]
+
+[tool.pydantic-mypy]
+init_forbid_extra = true
+init_typed = true
+warn_required_dynamic_aliases = true
 
 # --- pytest / coverage ----------------------------------------------------
 [tool.pytest.ini_options]

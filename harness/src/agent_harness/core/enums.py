@@ -140,6 +140,10 @@ class EventType(StrEnum):
     RUN_CANCEL_REQUESTED = "run.cancel_requested"
     RUN_CANCELLED = "run.cancelled"
     RUN_TIMED_OUT = "run.timed_out"
+    RUN_WAITING_APPROVAL = "run.waiting_approval"
+    RUN_RECOVERY_REQUIRED = "run.recovery_required"
+    RUN_REJECTED = "run.rejected"
+    RUN_RESUMED = "run.resumed"
 
     ACTION_REQUESTED = "action.requested"
     ACTION_POLICY_EVALUATED = "action.policy_evaluated"

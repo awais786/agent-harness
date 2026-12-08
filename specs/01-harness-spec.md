@@ -209,7 +209,8 @@ Event types:
 
 ```text
 run.created  run.started  run.completed  run.failed  run.cancel_requested
-run.cancelled  run.timed_out
+run.cancelled  run.timed_out  run.waiting_approval  run.recovery_required
+run.rejected  run.resumed
 action.requested  action.policy_evaluated  action.denied
 action.approval_requested  action.approved  action.rejected  approval.expired
 action.started  action.completed  action.failed  action.outcome_unknown

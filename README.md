@@ -4,7 +4,7 @@ An open-source, Python-first execution-control layer for AI agents.
 
 The agent decides *what* it wants to do; the harness decides *whether and how* registered actions may execute. It adds deterministic controls around agent-initiated actions: policy enforcement, human approval bound to exact arguments, budgets, duplicate protection, failure classification, reconciliation of uncertain outcomes, and verification of business results. It works with any agent runtime (Claude Agent SDK, Claude Code, OpenAI-style tool loops, others) through connectors.
 
-**Status:** design phase. No code yet; the specs and architecture decisions below are being finalised before implementation starts.
+**Status:** design phase. Specs and architecture decisions are accepted; implementation starts with the repository scaffolding (H-01).
 
 ## Two parts
 
@@ -15,7 +15,7 @@ The agent decides *what* it wants to do; the harness decides *whether and how* r
 
 ## Documents
 
-- **Architecture decisions:** [docs/decisions/03-architecture-decisions.md](docs/decisions/03-architecture-decisions.md) (ADR-01 to ADR-08, currently proposed)
+- **Architecture decisions:** [docs/decisions/](docs/decisions/) (ADR-01 to ADR-08, accepted)
 - **Tickets:** [docs/agent-harness-tickets.md](docs/agent-harness-tickets.md), tracked as [GitHub issues](../../issues) across milestones M0–M8
 - **Contributor and agent rules:** [CLAUDE.md](CLAUDE.md)
 

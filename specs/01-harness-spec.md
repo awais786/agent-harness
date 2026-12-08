@@ -4,7 +4,7 @@
 **Status:** Implementation specification
 **License:** MIT · **Language:** Python 3.12+ · **Package manager:** uv · **Storage:** SQLite
 
-Related: `specs/02-dashboard-spec.md` (Part 2), `docs/decisions/03-architecture-decisions.md` (ADR-01 to ADR-08).
+Related: `specs/02-dashboard-spec.md` (Part 2), `docs/decisions/` (ADR-01 to ADR-08).
 
 ---
 
@@ -235,6 +235,8 @@ harness:
   observability: { enabled: true, redact_secrets: true }
 agents:
   - { name: demo-agent, runtime: python, enabled: true }
+approvers:                       # public keys only (ADR-06)
+  - { principal_id: alice, public_key: "ed25519:..." }
 ```
 
 ### FR-13 CLI
@@ -249,6 +251,7 @@ agent-harness actions list <run-id>
 agent-harness approvals list | inspect <id> | approve <id> | reject <id>
 agent-harness reconcile <action-execution-id> # writes a command record
 agent-harness eval run
+agent-harness keys init                       # create an approver Ed25519 key pair (ADR-06)
 agent-harness serve                           # requires [server] extra
 ```
 
@@ -321,7 +324,7 @@ async with harness.run(agent="demo-agent") as run:
 
 ## 10. Technology
 
-Python 3.12+, uv, Pydantic, asyncio, SQLite, Typer, pytest, ruff, mypy. Extras: `server` (FastAPI, uvicorn), `claude` (Claude Agent SDK), `mcp` (MCP SDK).
+Python 3.12+, uv, Pydantic, asyncio, SQLite (in-house SQL migrations, ADR-02), cryptography (Ed25519 approval signatures, ADR-06), Typer, pytest, ruff, mypy. Extras: `server` (FastAPI, uvicorn), `claude` (Claude Agent SDK), `mcp` (MCP SDK).
 
 Not in v0.1: Django, Redis, Celery, distributed workers, Kubernetes, vector databases.
 
@@ -366,7 +369,7 @@ Scenario 14 must prove the operation is never resubmitted without reconciliation
 | v0.1-alpha | Core, CLI, tool-schema + MCP + Claude Agent SDK + Claude Code connectors, Claude and non-Claude examples, reliability suite, docs |
 | v0.2 | Read-only Management API + Dashboard v0.1 |
 | v0.3 | Authentication, approvals/cancel/reconcile from API and dashboard, security review |
-| Later | Runner design and launching runs, PostgreSQL, OpenTelemetry exporter, YAML policies, more connectors |
+| Later | Runner design and launching runs, deferred approval mode (ADR-07), PostgreSQL, OpenTelemetry exporter, YAML policies, more connectors |
 
 ## 14. Acceptance criteria (v0.1)
 

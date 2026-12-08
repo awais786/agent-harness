@@ -1,0 +1,1446 @@
+{
+  "milestones": [
+    [
+      "M0 - Architecture decisions",
+      "ADRs that fix schemas and contracts before core code lands."
+    ],
+    [
+      "M1 - Core foundation",
+      "Repo, models, run lifecycle, SQLite storage, events, config."
+    ],
+    [
+      "M2 - Action gateway and policy",
+      "Controlled execution path, policy engine, failures, budgets, redaction."
+    ],
+    [
+      "M3 - Approvals and reliability",
+      "Approvals, idempotency, unknown outcomes, reconciliation, verification, CLI, reliability suite."
+    ],
+    [
+      "M4 - Connectors",
+      "MCP server, tool-schema dispatcher, Claude Agent SDK, Claude Code, non-Claude proof."
+    ],
+    [
+      "M5 - Harness v0.1 release",
+      "Docs and v0.1-alpha release of the Python harness."
+    ],
+    [
+      "M6 - Management API (read-only)",
+      "FastAPI server extra: read endpoints, live events, contract generation."
+    ],
+    [
+      "M7 - Dashboard (read-only)",
+      "React dashboard: runs, timeline, actions, unknown outcomes."
+    ],
+    [
+      "M8 - Auth, approvals and control",
+      "Authentication, approval/cancel/reconcile from API and dashboard."
+    ]
+  ],
+  "labels": {
+    "part:harness": [
+      "1d76db",
+      "Part 1 - Python harness"
+    ],
+    "part:dashboard": [
+      "5319e7",
+      "Part 2 - React dashboard"
+    ],
+    "type:adr": [
+      "fbca04",
+      "Architecture decision record"
+    ],
+    "type:feature": [
+      "0e8a16",
+      "Feature work"
+    ],
+    "type:test": [
+      "c2e0c6",
+      "Tests"
+    ],
+    "type:docs": [
+      "d4c5f9",
+      "Documentation"
+    ],
+    "type:chore": [
+      "ededed",
+      "Tooling, CI, release"
+    ],
+    "area:core": [
+      "bfdadc",
+      "Harness core"
+    ],
+    "area:security": [
+      "b60205",
+      "Security-relevant"
+    ],
+    "area:connectors": [
+      "006b75",
+      "Runtime connectors"
+    ],
+    "area:api": [
+      "0052cc",
+      "Management API"
+    ],
+    "area:ui": [
+      "7057ff",
+      "Dashboard UI"
+    ],
+    "priority:p0": [
+      "b60205",
+      "Blocks the milestone"
+    ],
+    "priority:p1": [
+      "d93f0b",
+      "Needed for the milestone"
+    ]
+  },
+  "issues": [
+    {
+      "id": "ADR-01",
+      "title": "[ADR-01] Process model and command records",
+      "milestone": "M0 - Architecture decisions",
+      "labels": [
+        "part:harness",
+        "type:adr",
+        "priority:p0",
+        "area:core"
+      ],
+      "summary": "Define how the agent process, CLI and Management API share state. Commands from CLI/API (approve, reject, cancel, reconcile) are written as command records and consumed by the agent process at gateway boundaries. The API and CLI never call into the agent process.",
+      "scope": [
+        "Diagram of processes and who writes what",
+        "Command record shape and lifecycle",
+        "Where and when the gateway polls for commands"
+      ],
+      "acceptance": [
+        "ADR merged in docs/decisions/",
+        "Covers cancel, approval decision and reconciliation request flows"
+      ],
+      "depends_on": [],
+      "body": "Define how the agent process, CLI and Management API share state. Commands from CLI/API (approve, reject, cancel, reconcile) are written as command records and consumed by the agent process at gateway boundaries. The API and CLI never call into the agent process.\n\n### Scope\n- Diagram of processes and who writes what\n- Command record shape and lifecycle\n- Where and when the gateway polls for commands\n\n### Acceptance criteria\n- [ ] ADR merged in docs/decisions/\n- [ ] Covers cancel, approval decision and reconciliation request flows\n"
+    },
+    {
+      "id": "ADR-02",
+      "title": "[ADR-02] SQLite with multiple writer processes",
+      "milestone": "M0 - Architecture decisions",
+      "labels": [
+        "part:harness",
+        "type:adr",
+        "priority:p0",
+        "area:core"
+      ],
+      "summary": "Agent process, CLI and API all write to one SQLite file. Decide WAL mode, busy timeout, transaction length and migration strategy; define when PostgreSQL becomes necessary.",
+      "scope": [
+        "WAL + busy_timeout settings",
+        "Transaction rules (short, single-statement where possible)",
+        "Migration tool choice",
+        "Storage interface boundary for a later PostgreSQL backend"
+      ],
+      "acceptance": [
+        "ADR merged",
+        "Includes a concurrency test plan used by H-03"
+      ],
+      "depends_on": [],
+      "body": "Agent process, CLI and API all write to one SQLite file. Decide WAL mode, busy timeout, transaction length and migration strategy; define when PostgreSQL becomes necessary.\n\n### Scope\n- WAL + busy_timeout settings\n- Transaction rules (short, single-statement where possible)\n- Migration tool choice\n- Storage interface boundary for a later PostgreSQL backend\n\n### Acceptance criteria\n- [ ] ADR merged\n- [ ] Includes a concurrency test plan used by H-03\n"
+    },
+    {
+      "id": "ADR-03",
+      "title": "[ADR-03] Event schema v1",
+      "milestone": "M0 - Architecture decisions",
+      "labels": [
+        "part:harness",
+        "type:adr",
+        "priority:p0",
+        "area:core"
+      ],
+      "summary": "Fix the event contract consumed by CLI, API and dashboard.",
+      "scope": [
+        "Fields: event_id, seq (monotonic per run), schema_version, type, timestamp (UTC), run_id, agent_id, action_execution_id, correlation_id, actor {kind: human|agent|system, id, channel: cli|api|null}, payload",
+        "Complete event type list incl. run.timed_out, run.cancel_requested, approval.expired, verification.failed, reconciliation.started, and one event per management command",
+        "run.completed carries a redacted claimed_result summary (agent-reported outcome)"
+      ],
+      "acceptance": [
+        "ADR merged with JSON examples for every event type",
+        "Versioning rule for schema changes"
+      ],
+      "depends_on": [],
+      "body": "Fix the event contract consumed by CLI, API and dashboard.\n\n### Scope\n- Fields: event_id, seq (monotonic per run), schema_version, type, timestamp (UTC), run_id, agent_id, action_execution_id, correlation_id, actor {kind: human|agent|system, id, channel: cli|api|null}, payload\n- Complete event type list incl. run.timed_out, run.cancel_requested, approval.expired, verification.failed, reconciliation.started, and one event per management command\n- run.completed carries a redacted claimed_result summary (agent-reported outcome)\n\n### Acceptance criteria\n- [ ] ADR merged with JSON examples for every event type\n- [ ] Versioning rule for schema changes\n"
+    },
+    {
+      "id": "ADR-04",
+      "title": "[ADR-04] Run and action state machines and display status",
+      "milestone": "M0 - Architecture decisions",
+      "labels": [
+        "part:harness",
+        "type:adr",
+        "priority:p0",
+        "area:core"
+      ],
+      "summary": "Complete the state lists and define the combined status the dashboard shows.",
+      "scope": [
+        "Run states incl. TIMED_OUT, CANCELLED",
+        "Action states: add DENIED (policy), REJECTED (approver), EXPIRED, CANCELLED; keep OUTCOME_UNKNOWN, REQUIRES_RECONCILIATION",
+        "Allowed transitions table",
+        "Display status = f(action state, verification state): agent-reported / executed / verified / unknown - computed in backend"
+      ],
+      "acceptance": [
+        "ADR merged with transition tables",
+        "Every transition maps to an event type from ADR-03"
+      ],
+      "depends_on": [],
+      "body": "Complete the state lists and define the combined status the dashboard shows.\n\n### Scope\n- Run states incl. TIMED_OUT, CANCELLED\n- Action states: add DENIED (policy), REJECTED (approver), EXPIRED, CANCELLED; keep OUTCOME_UNKNOWN, REQUIRES_RECONCILIATION\n- Allowed transitions table\n- Display status = f(action state, verification state): agent-reported / executed / verified / unknown - computed in backend\n\n### Acceptance criteria\n- [ ] ADR merged with transition tables\n- [ ] Every transition maps to an event type from ADR-03\n"
+    },
+    {
+      "id": "ADR-05",
+      "title": "[ADR-05] Sensitive argument storage and redaction",
+      "milestone": "M0 - Architecture decisions",
+      "labels": [
+        "part:harness",
+        "type:adr",
+        "priority:p0",
+        "area:core",
+        "area:security"
+      ],
+      "summary": "Resolve the conflict between redaction and approvals bound to exact arguments.",
+      "scope": [
+        "Secret field marking in action schemas",
+        "Plain arguments stored in a separate access-controlled table",
+        "Events/logs/timeline only ever hold redacted values",
+        "Who may read plain arguments (approvers on the approval screen)"
+      ],
+      "acceptance": [
+        "ADR merged",
+        "Defines what the approval hash covers"
+      ],
+      "depends_on": [],
+      "body": "Resolve the conflict between redaction and approvals bound to exact arguments.\n\n### Scope\n- Secret field marking in action schemas\n- Plain arguments stored in a separate access-controlled table\n- Events/logs/timeline only ever hold redacted values\n- Who may read plain arguments (approvers on the approval screen)\n\n### Acceptance criteria\n- [ ] ADR merged\n- [ ] Defines what the approval hash covers\n"
+    },
+    {
+      "id": "ADR-06",
+      "title": "[ADR-06] Principal model and approval authentication path",
+      "milestone": "M0 - Architecture decisions",
+      "labels": [
+        "part:harness",
+        "type:adr",
+        "priority:p0",
+        "area:core",
+        "area:security"
+      ],
+      "summary": "Define identities and make sure the agent cannot reach the approval channel.",
+      "scope": [
+        "Principal = {principal_id, channel: cli|api}",
+        "How CLI approvals are authenticated (key/token the agent cannot read)",
+        "Threat model: agent with shell access in the same environment",
+        "Documented v0.1 limits"
+      ],
+      "acceptance": [
+        "ADR merged with a threat model section",
+        "Lists tests that H-21 and A-08 must implement"
+      ],
+      "depends_on": [],
+      "body": "Define identities and make sure the agent cannot reach the approval channel.\n\n### Scope\n- Principal = {principal_id, channel: cli|api}\n- How CLI approvals are authenticated (key/token the agent cannot read)\n- Threat model: agent with shell access in the same environment\n- Documented v0.1 limits\n\n### Acceptance criteria\n- [ ] ADR merged with a threat model section\n- [ ] Lists tests that H-21 and A-08 must implement\n"
+    },
+    {
+      "id": "ADR-07",
+      "title": "[ADR-07] Approval wait semantics",
+      "milestone": "M0 - Architecture decisions",
+      "labels": [
+        "part:harness",
+        "type:adr",
+        "priority:p0",
+        "area:core"
+      ],
+      "summary": "Decide what an agent's tool call does while waiting for approval: block (with timeout) or return PENDING and resume later.",
+      "scope": [
+        "Behaviour for each connector (MCP, dispatcher, Agent SDK)",
+        "Timeout and expiry interaction",
+        "What the agent sees on rejection/expiry"
+      ],
+      "acceptance": [
+        "ADR merged with a sequence diagram for both outcomes"
+      ],
+      "depends_on": [],
+      "body": "Decide what an agent's tool call does while waiting for approval: block (with timeout) or return PENDING and resume later.\n\n### Scope\n- Behaviour for each connector (MCP, dispatcher, Agent SDK)\n- Timeout and expiry interaction\n- What the agent sees on rejection/expiry\n\n### Acceptance criteria\n- [ ] ADR merged with a sequence diagram for both outcomes\n"
+    },
+    {
+      "id": "ADR-08",
+      "title": "[ADR-08] Idempotency key ownership and write-ahead rule",
+      "milestone": "M0 - Architecture decisions",
+      "labels": [
+        "part:harness",
+        "type:adr",
+        "priority:p0",
+        "area:core"
+      ],
+      "summary": "Keys are owned by the application or derived by the gateway (run_id + step sequence), never by the agent. EXECUTING must be durably committed before any external call.",
+      "scope": [
+        "Key derivation rules",
+        "Duplicate behaviour per state (return result / reject / require reconciliation)",
+        "Write-ahead requirement and crash scenarios"
+      ],
+      "acceptance": [
+        "ADR merged",
+        "Crash-between-commit-and-call scenario documented"
+      ],
+      "depends_on": [],
+      "body": "Keys are owned by the application or derived by the gateway (run_id + step sequence), never by the agent. EXECUTING must be durably committed before any external call.\n\n### Scope\n- Key derivation rules\n- Duplicate behaviour per state (return result / reject / require reconciliation)\n- Write-ahead requirement and crash scenarios\n\n### Acceptance criteria\n- [ ] ADR merged\n- [ ] Crash-between-commit-and-call scenario documented\n"
+    },
+    {
+      "id": "H-01",
+      "title": "[H-01] Repository scaffolding",
+      "milestone": "M1 - Core foundation",
+      "labels": [
+        "part:harness",
+        "type:chore",
+        "priority:p0"
+      ],
+      "summary": "Monorepo with harness/ (Python) and dashboard/ (TypeScript, created later).",
+      "scope": [
+        "uv project, Python 3.12+, src layout, package agent_harness",
+        "ruff, mypy (strict for core), pytest, coverage",
+        "GitHub Actions CI",
+        "LICENSE (MIT), README, CONTRIBUTING, SECURITY, CODE_OF_CONDUCT, docs/decisions/"
+      ],
+      "acceptance": [
+        "CI green on an empty test",
+        "`uv run pytest` works from a clean clone"
+      ],
+      "depends_on": [],
+      "body": "Monorepo with harness/ (Python) and dashboard/ (TypeScript, created later).\n\n### Scope\n- uv project, Python 3.12+, src layout, package agent_harness\n- ruff, mypy (strict for core), pytest, coverage\n- GitHub Actions CI\n- LICENSE (MIT), README, CONTRIBUTING, SECURITY, CODE_OF_CONDUCT, docs/decisions/\n\n### Acceptance criteria\n- [ ] CI green on an empty test\n- [ ] `uv run pytest` works from a clean clone\n"
+    },
+    {
+      "id": "H-02",
+      "title": "[H-02] Core Pydantic models",
+      "milestone": "M1 - Core foundation",
+      "labels": [
+        "part:harness",
+        "type:feature",
+        "area:core",
+        "priority:p0"
+      ],
+      "summary": "Agent, Run, ActionDefinition, ActionExecution, Policy, PolicyDecision, Approval, Command, ExecutionEvent, Budget, Verification.",
+      "scope": [
+        "Models follow ADR-03/04/05",
+        "Stable IDs, UTC timestamps",
+        "No imports of LLM, framework or web packages in core"
+      ],
+      "acceptance": [
+        "Models documented",
+        "Import-boundary test fails if core imports anthropic/openai/fastapi"
+      ],
+      "depends_on": [
+        "H-01",
+        "ADR-03",
+        "ADR-04"
+      ],
+      "body": "Agent, Run, ActionDefinition, ActionExecution, Policy, PolicyDecision, Approval, Command, ExecutionEvent, Budget, Verification.\n\n### Scope\n- Models follow ADR-03/04/05\n- Stable IDs, UTC timestamps\n- No imports of LLM, framework or web packages in core\n\n### Acceptance criteria\n- [ ] Models documented\n- [ ] Import-boundary test fails if core imports anthropic/openai/fastapi\n\n**Depends on:** {H-01}, {ADR-03}, {ADR-04}"
+    },
+    {
+      "id": "H-03",
+      "title": "[H-03] SQLite storage layer",
+      "milestone": "M1 - Core foundation",
+      "labels": [
+        "part:harness",
+        "type:feature",
+        "area:core",
+        "priority:p0"
+      ],
+      "summary": "Storage interface + SQLite implementation per ADR-02.",
+      "scope": [
+        "Schema + migrations",
+        "WAL and busy timeout",
+        "Repository methods for every entity",
+        "Concurrency test: 3 processes writing"
+      ],
+      "acceptance": [
+        "Data survives process restart",
+        "Concurrent writer test passes"
+      ],
+      "depends_on": [
+        "H-02",
+        "ADR-02"
+      ],
+      "body": "Storage interface + SQLite implementation per ADR-02.\n\n### Scope\n- Schema + migrations\n- WAL and busy timeout\n- Repository methods for every entity\n- Concurrency test: 3 processes writing\n\n### Acceptance criteria\n- [ ] Data survives process restart\n- [ ] Concurrent writer test passes\n\n**Depends on:** {H-02}, {ADR-02}"
+    },
+    {
+      "id": "H-04",
+      "title": "[H-04] Event recorder",
+      "milestone": "M1 - Core foundation",
+      "labels": [
+        "part:harness",
+        "type:feature",
+        "area:core",
+        "priority:p0"
+      ],
+      "summary": "Append-only events written in the same transaction as state changes.",
+      "scope": [
+        "Per-run monotonic seq",
+        "Actor on every event",
+        "Query by run, action, type, after-seq"
+      ],
+      "acceptance": [
+        "No state change without its event (test)",
+        "Events cannot be updated or deleted via the API"
+      ],
+      "depends_on": [
+        "H-03"
+      ],
+      "body": "Append-only events written in the same transaction as state changes.\n\n### Scope\n- Per-run monotonic seq\n- Actor on every event\n- Query by run, action, type, after-seq\n\n### Acceptance criteria\n- [ ] No state change without its event (test)\n- [ ] Events cannot be updated or deleted via the API\n\n**Depends on:** {H-03}"
+    },
+    {
+      "id": "H-05",
+      "title": "[H-05] Agent registration and run lifecycle",
+      "milestone": "M1 - Core foundation",
+      "labels": [
+        "part:harness",
+        "type:feature",
+        "area:core",
+        "priority:p0"
+      ],
+      "summary": "Spec's first ticket, now persisted. Register agents; create runs; enforce transitions.",
+      "scope": [
+        "register_agent (unique names, enabled flag, metadata)",
+        "`async with harness.run(agent=...)`",
+        "Transition validation per ADR-04"
+      ],
+      "acceptance": [
+        "Invalid transitions raise and are tested",
+        "Basic example runs",
+        "Run history survives restart"
+      ],
+      "depends_on": [
+        "H-04"
+      ],
+      "body": "Spec's first ticket, now persisted. Register agents; create runs; enforce transitions.\n\n### Scope\n- register_agent (unique names, enabled flag, metadata)\n- `async with harness.run(agent=...)`\n- Transition validation per ADR-04\n\n### Acceptance criteria\n- [ ] Invalid transitions raise and are tested\n- [ ] Basic example runs\n- [ ] Run history survives restart\n\n**Depends on:** {H-04}"
+    },
+    {
+      "id": "H-06",
+      "title": "[H-06] Configuration loading and validation",
+      "milestone": "M1 - Core foundation",
+      "labels": [
+        "part:harness",
+        "type:feature",
+        "area:core",
+        "area:security",
+        "priority:p1"
+      ],
+      "summary": "Project YAML config validated at startup.",
+      "scope": [
+        "Pydantic settings model",
+        "Reject unknown security keys",
+        "Never silently disable required controls",
+        "No secrets in config"
+      ],
+      "acceptance": [
+        "Invalid/unknown security config fails startup with a clear error"
+      ],
+      "depends_on": [
+        "H-02"
+      ],
+      "body": "Project YAML config validated at startup.\n\n### Scope\n- Pydantic settings model\n- Reject unknown security keys\n- Never silently disable required controls\n- No secrets in config\n\n### Acceptance criteria\n- [ ] Invalid/unknown security config fails startup with a clear error\n\n**Depends on:** {H-02}"
+    },
+    {
+      "id": "H-07",
+      "title": "[H-07] Action registration and input validation",
+      "milestone": "M2 - Action gateway and policy",
+      "labels": [
+        "part:harness",
+        "type:feature",
+        "area:core",
+        "priority:p0"
+      ],
+      "summary": "`@harness.action` registers callables with schemas derived from type hints.",
+      "scope": [
+        "Unique names, enable/disable",
+        "Input schema from signature (Pydantic)",
+        "Secret field marking (ADR-05)",
+        "Action version for approval binding"
+      ],
+      "acceptance": [
+        "Invalid args rejected before policy evaluation",
+        "Schema export available for connectors"
+      ],
+      "depends_on": [
+        "H-05",
+        "ADR-05"
+      ],
+      "body": "`@harness.action` registers callables with schemas derived from type hints.\n\n### Scope\n- Unique names, enable/disable\n- Input schema from signature (Pydantic)\n- Secret field marking (ADR-05)\n- Action version for approval binding\n\n### Acceptance criteria\n- [ ] Invalid args rejected before policy evaluation\n- [ ] Schema export available for connectors\n\n**Depends on:** {H-05}, {ADR-05}"
+    },
+    {
+      "id": "H-08",
+      "title": "[H-08] Action Gateway execution path",
+      "milestone": "M2 - Action gateway and policy",
+      "labels": [
+        "part:harness",
+        "type:feature",
+        "area:core",
+        "area:security",
+        "priority:p0"
+      ],
+      "summary": "The only execution path for registered actions.",
+      "scope": [
+        "Unregistered actions denied",
+        "Per-action timeout",
+        "Structured results and exceptions",
+        "Execution records + events"
+      ],
+      "acceptance": [
+        "Unregistered and disabled actions never execute (tests)",
+        "Agent-facing interface exposes gateway calls only"
+      ],
+      "depends_on": [
+        "H-07"
+      ],
+      "body": "The only execution path for registered actions.\n\n### Scope\n- Unregistered actions denied\n- Per-action timeout\n- Structured results and exceptions\n- Execution records + events\n\n### Acceptance criteria\n- [ ] Unregistered and disabled actions never execute (tests)\n- [ ] Agent-facing interface exposes gateway calls only\n\n**Depends on:** {H-07}"
+    },
+    {
+      "id": "H-09",
+      "title": "[H-09] Policy engine",
+      "milestone": "M2 - Action gateway and policy",
+      "labels": [
+        "part:harness",
+        "type:feature",
+        "area:core",
+        "area:security",
+        "priority:p0"
+      ],
+      "summary": "Deterministic ALLOW / DENY / REQUIRE_APPROVAL.",
+      "scope": [
+        "Python-defined policies (YAML deferred, documented)",
+        "Allow/deny lists, numeric limits, context restrictions",
+        "Default-deny for protected actions",
+        "Fail closed on evaluation error",
+        "Policy version recorded on each decision"
+      ],
+      "acceptance": [
+        "Every decision recorded with reason",
+        "Fail-closed test passes"
+      ],
+      "depends_on": [
+        "H-08"
+      ],
+      "body": "Deterministic ALLOW / DENY / REQUIRE_APPROVAL.\n\n### Scope\n- Python-defined policies (YAML deferred, documented)\n- Allow/deny lists, numeric limits, context restrictions\n- Default-deny for protected actions\n- Fail closed on evaluation error\n- Policy version recorded on each decision\n\n### Acceptance criteria\n- [ ] Every decision recorded with reason\n- [ ] Fail-closed test passes\n\n**Depends on:** {H-08}"
+    },
+    {
+      "id": "H-10",
+      "title": "[H-10] Failure classification",
+      "milestone": "M2 - Action gateway and policy",
+      "labels": [
+        "part:harness",
+        "type:feature",
+        "area:core",
+        "priority:p1"
+      ],
+      "summary": "Classify failures into the spec's categories instead of generic exceptions.",
+      "scope": [
+        "Category enum",
+        "Mapping from exceptions/timeouts",
+        "Timeout after dispatch => OUTCOME_UNKNOWN, never FAILED"
+      ],
+      "acceptance": [
+        "Each category covered by a test"
+      ],
+      "depends_on": [
+        "H-08"
+      ],
+      "body": "Classify failures into the spec's categories instead of generic exceptions.\n\n### Scope\n- Category enum\n- Mapping from exceptions/timeouts\n- Timeout after dispatch => OUTCOME_UNKNOWN, never FAILED\n\n### Acceptance criteria\n- [ ] Each category covered by a test\n\n**Depends on:** {H-08}"
+    },
+    {
+      "id": "H-11",
+      "title": "[H-11] Budgets and cooperative run deadline",
+      "milestone": "M2 - Action gateway and policy",
+      "labels": [
+        "part:harness",
+        "type:feature",
+        "area:core",
+        "priority:p1"
+      ],
+      "summary": "Limits enforced at the gateway; documented as covering governed actions only.",
+      "scope": [
+        "Max duration, action calls, executions, retries",
+        "Deadline checked at each gateway call",
+        "budget.exceeded event"
+      ],
+      "acceptance": [
+        "Exceeded budget blocks further governed actions",
+        "Docs state the harness cannot see non-gateway tool calls or tokens"
+      ],
+      "depends_on": [
+        "H-08"
+      ],
+      "body": "Limits enforced at the gateway; documented as covering governed actions only.\n\n### Scope\n- Max duration, action calls, executions, retries\n- Deadline checked at each gateway call\n- budget.exceeded event\n\n### Acceptance criteria\n- [ ] Exceeded budget blocks further governed actions\n- [ ] Docs state the harness cannot see non-gateway tool calls or tokens\n\n**Depends on:** {H-08}"
+    },
+    {
+      "id": "H-12",
+      "title": "[H-12] Redaction and sensitive argument store",
+      "milestone": "M2 - Action gateway and policy",
+      "labels": [
+        "part:harness",
+        "type:feature",
+        "area:core",
+        "area:security",
+        "priority:p0"
+      ],
+      "summary": "Implement ADR-05.",
+      "scope": [
+        "Plain args in separate table",
+        "Redacted copies in events/logs",
+        "Logging filter for secrets"
+      ],
+      "acceptance": [
+        "Test: secret values never appear in events, logs or CLI output"
+      ],
+      "depends_on": [
+        "H-07",
+        "ADR-05"
+      ],
+      "body": "Implement ADR-05.\n\n### Scope\n- Plain args in separate table\n- Redacted copies in events/logs\n- Logging filter for secrets\n\n### Acceptance criteria\n- [ ] Test: secret values never appear in events, logs or CLI output\n\n**Depends on:** {H-07}, {ADR-05}"
+    },
+    {
+      "id": "H-13",
+      "title": "[H-13] Approval manager",
+      "milestone": "M3 - Approvals and reliability",
+      "labels": [
+        "part:harness",
+        "type:feature",
+        "area:core",
+        "area:security",
+        "priority:p0"
+      ],
+      "summary": "Approval requests bound to exact arguments.",
+      "scope": [
+        "Binding hash = canonical args + action version + policy version",
+        "Expiry",
+        "Single use via atomic compare-and-set",
+        "Agent principal can never decide",
+        "Principal recorded per ADR-06"
+      ],
+      "acceptance": [
+        "Reuse, modified args, expiry, self-approval and two-approver race all tested"
+      ],
+      "depends_on": [
+        "H-09",
+        "H-12",
+        "ADR-06"
+      ],
+      "body": "Approval requests bound to exact arguments.\n\n### Scope\n- Binding hash = canonical args + action version + policy version\n- Expiry\n- Single use via atomic compare-and-set\n- Agent principal can never decide\n- Principal recorded per ADR-06\n\n### Acceptance criteria\n- [ ] Reuse, modified args, expiry, self-approval and two-approver race all tested\n\n**Depends on:** {H-09}, {H-12}, {ADR-06}"
+    },
+    {
+      "id": "H-14",
+      "title": "[H-14] Approval wait behaviour",
+      "milestone": "M3 - Approvals and reliability",
+      "labels": [
+        "part:harness",
+        "type:feature",
+        "area:core",
+        "priority:p0"
+      ],
+      "summary": "Implement ADR-07 in the gateway.",
+      "scope": [
+        "Wait/resume or PENDING return as decided",
+        "Rejection/expiry result returned to agent"
+      ],
+      "acceptance": [
+        "Behaviour matches ADR sequence diagrams (tests)"
+      ],
+      "depends_on": [
+        "H-13",
+        "ADR-07"
+      ],
+      "body": "Implement ADR-07 in the gateway.\n\n### Scope\n- Wait/resume or PENDING return as decided\n- Rejection/expiry result returned to agent\n\n### Acceptance criteria\n- [ ] Behaviour matches ADR sequence diagrams (tests)\n\n**Depends on:** {H-13}, {ADR-07}"
+    },
+    {
+      "id": "H-15",
+      "title": "[H-15] Idempotency and write-ahead execution",
+      "milestone": "M3 - Approvals and reliability",
+      "labels": [
+        "part:harness",
+        "type:feature",
+        "area:core",
+        "priority:p0"
+      ],
+      "summary": "Implement ADR-08.",
+      "scope": [
+        "Key derivation",
+        "EXECUTING committed before external call",
+        "Duplicate handling per state",
+        "Pass keys to external services when supported"
+      ],
+      "acceptance": [
+        "Duplicate submission does not execute twice",
+        "Crash after commit, before call => REQUIRES_RECONCILIATION on restart"
+      ],
+      "depends_on": [
+        "H-08",
+        "ADR-08"
+      ],
+      "body": "Implement ADR-08.\n\n### Scope\n- Key derivation\n- EXECUTING committed before external call\n- Duplicate handling per state\n- Pass keys to external services when supported\n\n### Acceptance criteria\n- [ ] Duplicate submission does not execute twice\n- [ ] Crash after commit, before call => REQUIRES_RECONCILIATION on restart\n\n**Depends on:** {H-08}, {ADR-08}"
+    },
+    {
+      "id": "H-16",
+      "title": "[H-16] Unknown outcomes and reconciliation",
+      "milestone": "M3 - Approvals and reliability",
+      "labels": [
+        "part:harness",
+        "type:feature",
+        "area:core",
+        "priority:p0"
+      ],
+      "summary": "Action-specific reconciliation functions; no blind retries.",
+      "scope": [
+        "Reconciler contract per action",
+        "recovery.required / reconciliation.started / recovery.completed events",
+        "Retry only when safety rules allow"
+      ],
+      "acceptance": [
+        "Critical test: timeout after external success is never resubmitted without reconciliation"
+      ],
+      "depends_on": [
+        "H-15",
+        "H-10"
+      ],
+      "body": "Action-specific reconciliation functions; no blind retries.\n\n### Scope\n- Reconciler contract per action\n- recovery.required / reconciliation.started / recovery.completed events\n- Retry only when safety rules allow\n\n### Acceptance criteria\n- [ ] Critical test: timeout after external success is never resubmitted without reconciliation\n\n**Depends on:** {H-15}, {H-10}"
+    },
+    {
+      "id": "H-17",
+      "title": "[H-17] Outcome verification",
+      "milestone": "M3 - Approvals and reliability",
+      "labels": [
+        "part:harness",
+        "type:feature",
+        "area:core",
+        "priority:p1"
+      ],
+      "summary": "Synchronous verifiers against the system of record.",
+      "scope": [
+        "Verifier contract",
+        "Verification records + evidence",
+        "verification.failed event"
+      ],
+      "acceptance": [
+        "Executed-but-unverified is distinguishable from verified (test)"
+      ],
+      "depends_on": [
+        "H-08"
+      ],
+      "body": "Synchronous verifiers against the system of record.\n\n### Scope\n- Verifier contract\n- Verification records + evidence\n- verification.failed event\n\n### Acceptance criteria\n- [ ] Executed-but-unverified is distinguishable from verified (test)\n\n**Depends on:** {H-08}"
+    },
+    {
+      "id": "H-18",
+      "title": "[H-18] Command record consumer",
+      "milestone": "M3 - Approvals and reliability",
+      "labels": [
+        "part:harness",
+        "type:feature",
+        "area:core",
+        "priority:p1"
+      ],
+      "summary": "Implement ADR-01: gateway picks up cancel and approval-decision commands.",
+      "scope": [
+        "Cancellation is cooperative: effective at next gateway call",
+        "Commands are idempotent and audited"
+      ],
+      "acceptance": [
+        "Cancel issued from another process stops further governed actions"
+      ],
+      "depends_on": [
+        "H-05",
+        "ADR-01"
+      ],
+      "body": "Implement ADR-01: gateway picks up cancel and approval-decision commands.\n\n### Scope\n- Cancellation is cooperative: effective at next gateway call\n- Commands are idempotent and audited\n\n### Acceptance criteria\n- [ ] Cancel issued from another process stops further governed actions\n\n**Depends on:** {H-05}, {ADR-01}"
+    },
+    {
+      "id": "H-19",
+      "title": "[H-19] CLI",
+      "milestone": "M3 - Approvals and reliability",
+      "labels": [
+        "part:harness",
+        "type:feature",
+        "priority:p1"
+      ],
+      "summary": "Typer CLI: init, config validate, agents list/inspect, runs list/inspect, actions list, approvals list/approve/reject, eval run.",
+      "scope": [
+        "Approvals authenticated per ADR-06",
+        "Plain args shown only on approval inspect"
+      ],
+      "acceptance": [
+        "Every command has a test",
+        "Approval via CLI goes through the same CAS path as the API"
+      ],
+      "depends_on": [
+        "H-13",
+        "H-18"
+      ],
+      "body": "Typer CLI: init, config validate, agents list/inspect, runs list/inspect, actions list, approvals list/approve/reject, eval run.\n\n### Scope\n- Approvals authenticated per ADR-06\n- Plain args shown only on approval inspect\n\n### Acceptance criteria\n- [ ] Every command has a test\n- [ ] Approval via CLI goes through the same CAS path as the API\n\n**Depends on:** {H-13}, {H-18}"
+    },
+    {
+      "id": "H-20",
+      "title": "[H-20] Simulated external services for tests",
+      "milestone": "M3 - Approvals and reliability",
+      "labels": [
+        "part:harness",
+        "type:test",
+        "priority:p0"
+      ],
+      "summary": "Fake broker/payment service used by tests and examples.",
+      "scope": [
+        "Accepted-then-timeout",
+        "Partial fill",
+        "Duplicate client order ID rejection",
+        "Status lookup for reconciliation"
+      ],
+      "acceptance": [
+        "Deterministic, no network"
+      ],
+      "depends_on": [
+        "H-08"
+      ],
+      "body": "Fake broker/payment service used by tests and examples.\n\n### Scope\n- Accepted-then-timeout\n- Partial fill\n- Duplicate client order ID rejection\n- Status lookup for reconciliation\n\n### Acceptance criteria\n- [ ] Deterministic, no network\n\n**Depends on:** {H-08}"
+    },
+    {
+      "id": "H-21",
+      "title": "[H-21] Reliability test suite and fixtures",
+      "milestone": "M3 - Approvals and reliability",
+      "labels": [
+        "part:harness",
+        "type:test",
+        "area:security",
+        "priority:p0"
+      ],
+      "summary": "All 19 reliability scenarios from spec section 12 (incl. two-approver race, restart after EXECUTING, and agent principal attempting to approve).",
+      "scope": [
+        "Pytest marker `reliability`",
+        "Each scenario writes a SQLite fixture for dashboard tests"
+      ],
+      "acceptance": [
+        "Suite runs in CI",
+        "Fixtures published under tests/fixtures/"
+      ],
+      "depends_on": [
+        "H-13",
+        "H-15",
+        "H-16",
+        "H-17",
+        "H-20"
+      ],
+      "body": "All 19 reliability scenarios from spec section 12 (incl. two-approver race, restart after EXECUTING, and agent principal attempting to approve).\n\n### Scope\n- Pytest marker `reliability`\n- Each scenario writes a SQLite fixture for dashboard tests\n\n### Acceptance criteria\n- [ ] Suite runs in CI\n- [ ] Fixtures published under tests/fixtures/\n\n**Depends on:** {H-13}, {H-15}, {H-16}, {H-17}, {H-20}"
+    },
+    {
+      "id": "H-22",
+      "title": "[H-22] Tool-schema export and dispatcher",
+      "milestone": "M4 - Connectors",
+      "labels": [
+        "part:harness",
+        "type:feature",
+        "area:connectors",
+        "priority:p0"
+      ],
+      "summary": "Export registered actions as Anthropic and OpenAI tool definitions; dispatch model tool calls through the gateway.",
+      "scope": [
+        "Schema export for both formats",
+        "Dispatcher: tool_use block -> gateway.call -> tool_result",
+        "Errors/denials returned as tool results"
+      ],
+      "acceptance": [
+        "Round-trip tests for both formats"
+      ],
+      "depends_on": [
+        "H-08"
+      ],
+      "body": "Export registered actions as Anthropic and OpenAI tool definitions; dispatch model tool calls through the gateway.\n\n### Scope\n- Schema export for both formats\n- Dispatcher: tool_use block -> gateway.call -> tool_result\n- Errors/denials returned as tool results\n\n### Acceptance criteria\n- [ ] Round-trip tests for both formats\n\n**Depends on:** {H-08}"
+    },
+    {
+      "id": "H-23",
+      "title": "[H-23] MCP server connector",
+      "milestone": "M4 - Connectors",
+      "labels": [
+        "part:harness",
+        "type:feature",
+        "area:connectors",
+        "priority:p0"
+      ],
+      "summary": "Expose gateway actions as an MCP server (stdio + HTTP).",
+      "scope": [
+        "Tools generated from action schemas",
+        "Run/session correlation",
+        "Approval wait behaviour per ADR-07"
+      ],
+      "acceptance": [
+        "Works from an MCP client test harness",
+        "Agent process never holds the real functions"
+      ],
+      "depends_on": [
+        "H-14",
+        "H-22"
+      ],
+      "body": "Expose gateway actions as an MCP server (stdio + HTTP).\n\n### Scope\n- Tools generated from action schemas\n- Run/session correlation\n- Approval wait behaviour per ADR-07\n\n### Acceptance criteria\n- [ ] Works from an MCP client test harness\n- [ ] Agent process never holds the real functions\n\n**Depends on:** {H-14}, {H-22}"
+    },
+    {
+      "id": "H-24",
+      "title": "[H-24] Claude Agent SDK connector",
+      "milestone": "M4 - Connectors",
+      "labels": [
+        "part:harness",
+        "type:feature",
+        "area:connectors",
+        "priority:p1"
+      ],
+      "summary": "Run Agent SDK agents with business actions via the harness MCP server and the SDK permission callback routed to the policy engine.",
+      "scope": [
+        "Session -> run mapping",
+        "Interruption/termination",
+        "Optional extra: agent-harness[claude]"
+      ],
+      "acceptance": [
+        "End-to-end test with a mocked model",
+        "Core still imports no Claude packages"
+      ],
+      "depends_on": [
+        "H-23"
+      ],
+      "body": "Run Agent SDK agents with business actions via the harness MCP server and the SDK permission callback routed to the policy engine.\n\n### Scope\n- Session -> run mapping\n- Interruption/termination\n- Optional extra: agent-harness[claude]\n\n### Acceptance criteria\n- [ ] End-to-end test with a mocked model\n- [ ] Core still imports no Claude packages\n\n**Depends on:** {H-23}"
+    },
+    {
+      "id": "H-25",
+      "title": "[H-25] Claude Code integration",
+      "milestone": "M4 - Connectors",
+      "labels": [
+        "part:harness",
+        "type:feature",
+        "area:connectors",
+        "area:security",
+        "priority:p1"
+      ],
+      "summary": "Hook configuration for built-in tools plus MCP for business actions.",
+      "scope": [
+        "Reusable hook config (PreToolUse/PostToolUse -> events, block on policy)",
+        "Table of enforceable vs observable operations"
+      ],
+      "acceptance": [
+        "Documented limits (subprocesses/scripts not governed)",
+        "Example project config"
+      ],
+      "depends_on": [
+        "H-23"
+      ],
+      "body": "Hook configuration for built-in tools plus MCP for business actions.\n\n### Scope\n- Reusable hook config (PreToolUse/PostToolUse -> events, block on policy)\n- Table of enforceable vs observable operations\n\n### Acceptance criteria\n- [ ] Documented limits (subprocesses/scripts not governed)\n- [ ] Example project config\n\n**Depends on:** {H-23}"
+    },
+    {
+      "id": "H-26",
+      "title": "[H-26] Example: non-Claude agent (OpenAI tool loop)",
+      "milestone": "M4 - Connectors",
+      "labels": [
+        "part:harness",
+        "type:docs",
+        "area:connectors",
+        "priority:p0"
+      ],
+      "summary": "Proves runtime independence.",
+      "scope": [
+        "Simple loop using the dispatcher",
+        "Uses the simulated broker"
+      ],
+      "acceptance": [
+        "Runs in CI with a recorded/mocked model"
+      ],
+      "depends_on": [
+        "H-22",
+        "H-20"
+      ],
+      "body": "Proves runtime independence.\n\n### Scope\n- Simple loop using the dispatcher\n- Uses the simulated broker\n\n### Acceptance criteria\n- [ ] Runs in CI with a recorded/mocked model\n\n**Depends on:** {H-22}, {H-20}"
+    },
+    {
+      "id": "H-27",
+      "title": "[H-27] Example: Claude Agent SDK agent end-to-end",
+      "milestone": "M4 - Connectors",
+      "labels": [
+        "part:harness",
+        "type:docs",
+        "area:connectors",
+        "priority:p1"
+      ],
+      "summary": "Approval + unknown outcome + reconciliation demonstrated with Claude.",
+      "scope": [
+        "Uses the simulated broker",
+        "README walkthrough"
+      ],
+      "acceptance": [
+        "Runs in CI with a mocked model"
+      ],
+      "depends_on": [
+        "H-24",
+        "H-16"
+      ],
+      "body": "Approval + unknown outcome + reconciliation demonstrated with Claude.\n\n### Scope\n- Uses the simulated broker\n- README walkthrough\n\n### Acceptance criteria\n- [ ] Runs in CI with a mocked model\n\n**Depends on:** {H-24}, {H-16}"
+    },
+    {
+      "id": "H-28",
+      "title": "[H-28] Harness documentation",
+      "milestone": "M5 - Harness v0.1 release",
+      "labels": [
+        "part:harness",
+        "type:docs",
+        "priority:p0"
+      ],
+      "summary": "Getting started, architecture, security model and limits, connectors, ADR index.",
+      "scope": [
+        "Explicit 'what the harness does not protect' section"
+      ],
+      "acceptance": [
+        "A new developer integrates the example agent in under 30 minutes (dry run with a teammate)"
+      ],
+      "depends_on": [
+        "H-26",
+        "H-27"
+      ],
+      "body": "Getting started, architecture, security model and limits, connectors, ADR index.\n\n### Scope\n- Explicit 'what the harness does not protect' section\n\n### Acceptance criteria\n- [ ] A new developer integrates the example agent in under 30 minutes (dry run with a teammate)\n\n**Depends on:** {H-26}, {H-27}"
+    },
+    {
+      "id": "H-29",
+      "title": "[H-29] Release v0.1-alpha",
+      "milestone": "M5 - Harness v0.1 release",
+      "labels": [
+        "part:harness",
+        "type:chore",
+        "priority:p0"
+      ],
+      "summary": "Package and publish.",
+      "scope": [
+        "PyPI publishing workflow",
+        "CHANGELOG",
+        "Version compatibility notes"
+      ],
+      "acceptance": [
+        "`pip install agent-harness` works in a clean env",
+        "Release notes published"
+      ],
+      "depends_on": [
+        "H-21",
+        "H-28"
+      ],
+      "body": "Package and publish.\n\n### Scope\n- PyPI publishing workflow\n- CHANGELOG\n- Version compatibility notes\n\n### Acceptance criteria\n- [ ] `pip install agent-harness` works in a clean env\n- [ ] Release notes published\n\n**Depends on:** {H-21}, {H-28}"
+    },
+    {
+      "id": "A-01",
+      "title": "[A-01] Server package and app factory",
+      "milestone": "M6 - Management API (read-only)",
+      "labels": [
+        "part:harness",
+        "type:feature",
+        "area:api",
+        "priority:p0"
+      ],
+      "summary": "FastAPI server as optional extra agent-harness[server].",
+      "scope": [
+        "App factory reading harness config",
+        "`agent-harness serve` command",
+        "Binds to localhost by default"
+      ],
+      "acceptance": [
+        "Core installs and runs without FastAPI"
+      ],
+      "depends_on": [
+        "H-29"
+      ],
+      "body": "FastAPI server as optional extra agent-harness[server].\n\n### Scope\n- App factory reading harness config\n- `agent-harness serve` command\n- Binds to localhost by default\n\n### Acceptance criteria\n- [ ] Core installs and runs without FastAPI\n\n**Depends on:** {H-29}"
+    },
+    {
+      "id": "A-02",
+      "title": "[A-02] Read-only endpoints",
+      "milestone": "M6 - Management API (read-only)",
+      "labels": [
+        "part:harness",
+        "type:feature",
+        "area:api",
+        "priority:p0"
+      ],
+      "summary": "Agents, runs (paginated, filterable), run detail, actions, action detail, approvals list, unknown outcomes.",
+      "scope": [
+        "Redacted data only",
+        "Cursor pagination"
+      ],
+      "acceptance": [
+        "No mutating endpoints exist in this milestone",
+        "API tests against reliability fixtures"
+      ],
+      "depends_on": [
+        "A-01"
+      ],
+      "body": "Agents, runs (paginated, filterable), run detail, actions, action detail, approvals list, unknown outcomes.\n\n### Scope\n- Redacted data only\n- Cursor pagination\n\n### Acceptance criteria\n- [ ] No mutating endpoints exist in this milestone\n- [ ] API tests against reliability fixtures\n\n**Depends on:** {A-01}"
+    },
+    {
+      "id": "A-03",
+      "title": "[A-03] Live event stream",
+      "milestone": "M6 - Management API (read-only)",
+      "labels": [
+        "part:harness",
+        "type:feature",
+        "area:api",
+        "priority:p0"
+      ],
+      "summary": "SSE fed by polling the event table; resume via Last-Event-ID (per-run seq).",
+      "scope": [
+        "Global and per-run streams",
+        "Heartbeats"
+      ],
+      "acceptance": [
+        "Reconnect resumes without gaps or duplicates (test)"
+      ],
+      "depends_on": [
+        "A-01",
+        "H-04"
+      ],
+      "body": "SSE fed by polling the event table; resume via Last-Event-ID (per-run seq).\n\n### Scope\n- Global and per-run streams\n- Heartbeats\n\n### Acceptance criteria\n- [ ] Reconnect resumes without gaps or duplicates (test)\n\n**Depends on:** {A-01}, {H-04}"
+    },
+    {
+      "id": "A-04",
+      "title": "[A-04] Server-side display status",
+      "milestone": "M6 - Management API (read-only)",
+      "labels": [
+        "part:harness",
+        "type:feature",
+        "area:api",
+        "priority:p1"
+      ],
+      "summary": "Return the ADR-04 combined status on run and action resources.",
+      "scope": [],
+      "acceptance": [
+        "React never computes status from raw states"
+      ],
+      "depends_on": [
+        "A-02",
+        "ADR-04"
+      ],
+      "body": "Return the ADR-04 combined status on run and action resources.\n\n### Acceptance criteria\n- [ ] React never computes status from raw states\n\n**Depends on:** {A-02}, {ADR-04}"
+    },
+    {
+      "id": "A-05",
+      "title": "[A-05] OpenAPI and TypeScript contract pipeline",
+      "milestone": "M6 - Management API (read-only)",
+      "labels": [
+        "part:harness",
+        "part:dashboard",
+        "type:chore",
+        "area:api",
+        "priority:p0"
+      ],
+      "summary": "Generate OpenAPI from Pydantic and TS types for the dashboard; CI fails on drift.",
+      "scope": [
+        "openapi-typescript (or similar)",
+        "Event schema types included"
+      ],
+      "acceptance": [
+        "Changing a model without regenerating types fails CI"
+      ],
+      "depends_on": [
+        "A-02"
+      ],
+      "body": "Generate OpenAPI from Pydantic and TS types for the dashboard; CI fails on drift.\n\n### Scope\n- openapi-typescript (or similar)\n- Event schema types included\n\n### Acceptance criteria\n- [ ] Changing a model without regenerating types fails CI\n\n**Depends on:** {A-02}"
+    },
+    {
+      "id": "D-01",
+      "title": "[D-01] Dashboard scaffolding",
+      "milestone": "M7 - Dashboard (read-only)",
+      "labels": [
+        "part:dashboard",
+        "type:chore",
+        "priority:p0"
+      ],
+      "summary": "Vite, React, TypeScript, Tailwind, shadcn/ui, React Router, TanStack Query, Vitest, Playwright.",
+      "scope": [
+        "Plain React state (add Zustand only if needed)"
+      ],
+      "acceptance": [
+        "CI builds and tests dashboard/"
+      ],
+      "depends_on": [
+        "H-01"
+      ],
+      "body": "Vite, React, TypeScript, Tailwind, shadcn/ui, React Router, TanStack Query, Vitest, Playwright.\n\n### Scope\n- Plain React state (add Zustand only if needed)\n\n### Acceptance criteria\n- [ ] CI builds and tests dashboard/\n\n**Depends on:** {H-01}"
+    },
+    {
+      "id": "D-02",
+      "title": "[D-02] API client and connection state",
+      "milestone": "M7 - Dashboard (read-only)",
+      "labels": [
+        "part:dashboard",
+        "type:feature",
+        "area:ui",
+        "priority:p0"
+      ],
+      "summary": "Client built on generated types; visible backend connection state and actionable errors.",
+      "scope": [],
+      "acceptance": [
+        "Backend down shows a clear state, no blank screens"
+      ],
+      "depends_on": [
+        "D-01",
+        "A-05"
+      ],
+      "body": "Client built on generated types; visible backend connection state and actionable errors.\n\n### Acceptance criteria\n- [ ] Backend down shows a clear state, no blank screens\n\n**Depends on:** {D-01}, {A-05}"
+    },
+    {
+      "id": "D-03",
+      "title": "[D-03] Layout, navigation and overview",
+      "milestone": "M7 - Dashboard (read-only)",
+      "labels": [
+        "part:dashboard",
+        "type:feature",
+        "area:ui",
+        "priority:p1"
+      ],
+      "summary": "App shell and overview page (active runs, pending approvals count, unknown outcomes count).",
+      "scope": [],
+      "acceptance": [
+        "Overview loads from fixtures"
+      ],
+      "depends_on": [
+        "D-02"
+      ],
+      "body": "App shell and overview page (active runs, pending approvals count, unknown outcomes count).\n\n### Acceptance criteria\n- [ ] Overview loads from fixtures\n\n**Depends on:** {D-02}"
+    },
+    {
+      "id": "D-04",
+      "title": "[D-04] Runs list and run detail",
+      "milestone": "M7 - Dashboard (read-only)",
+      "labels": [
+        "part:dashboard",
+        "type:feature",
+        "area:ui",
+        "priority:p0"
+      ],
+      "summary": "Paginated, filterable runs; run detail with actions and status.",
+      "scope": [],
+      "acceptance": [
+        "Works on long histories (pagination tested)"
+      ],
+      "depends_on": [
+        "D-02"
+      ],
+      "body": "Paginated, filterable runs; run detail with actions and status.\n\n### Acceptance criteria\n- [ ] Works on long histories (pagination tested)\n\n**Depends on:** {D-02}"
+    },
+    {
+      "id": "D-05",
+      "title": "[D-05] Live event timeline",
+      "milestone": "M7 - Dashboard (read-only)",
+      "labels": [
+        "part:dashboard",
+        "type:feature",
+        "area:ui",
+        "priority:p0"
+      ],
+      "summary": "SSE timeline with reconnect and resync from last seq; handles high-frequency events.",
+      "scope": [],
+      "acceptance": [
+        "No refresh needed; no duplicates after reconnect (test)"
+      ],
+      "depends_on": [
+        "D-04",
+        "A-03"
+      ],
+      "body": "SSE timeline with reconnect and resync from last seq; handles high-frequency events.\n\n### Acceptance criteria\n- [ ] No refresh needed; no duplicates after reconnect (test)\n\n**Depends on:** {D-04}, {A-03}"
+    },
+    {
+      "id": "D-06",
+      "title": "[D-06] Action explorer and status badges",
+      "milestone": "M7 - Dashboard (read-only)",
+      "labels": [
+        "part:dashboard",
+        "type:feature",
+        "area:ui",
+        "priority:p1"
+      ],
+      "summary": "Action detail with policy decision, approval, execution, verification evidence; accessible badges (text, not color only).",
+      "scope": [],
+      "acceptance": [
+        "Agent-reported / executed / verified / unknown are visually distinct and labelled"
+      ],
+      "depends_on": [
+        "D-04",
+        "A-04"
+      ],
+      "body": "Action detail with policy decision, approval, execution, verification evidence; accessible badges (text, not color only).\n\n### Acceptance criteria\n- [ ] Agent-reported / executed / verified / unknown are visually distinct and labelled\n\n**Depends on:** {D-04}, {A-04}"
+    },
+    {
+      "id": "D-07",
+      "title": "[D-07] Unknown outcomes view (read-only)",
+      "milestone": "M7 - Dashboard (read-only)",
+      "labels": [
+        "part:dashboard",
+        "type:feature",
+        "area:ui",
+        "priority:p1"
+      ],
+      "summary": "List actions needing reconciliation with their evidence.",
+      "scope": [],
+      "acceptance": [
+        "Matches reliability fixtures for timeout-after-success"
+      ],
+      "depends_on": [
+        "D-06"
+      ],
+      "body": "List actions needing reconciliation with their evidence.\n\n### Acceptance criteria\n- [ ] Matches reliability fixtures for timeout-after-success\n\n**Depends on:** {D-06}"
+    },
+    {
+      "id": "D-08",
+      "title": "[D-08] Fixture-backed tests",
+      "milestone": "M7 - Dashboard (read-only)",
+      "labels": [
+        "part:dashboard",
+        "type:test",
+        "priority:p0"
+      ],
+      "summary": "Load H-21 SQLite fixtures into a test API; Playwright e2e over key screens.",
+      "scope": [],
+      "acceptance": [
+        "E2E suite runs in CI"
+      ],
+      "depends_on": [
+        "H-21",
+        "D-05",
+        "D-07"
+      ],
+      "body": "Load H-21 SQLite fixtures into a test API; Playwright e2e over key screens.\n\n### Acceptance criteria\n- [ ] E2E suite runs in CI\n\n**Depends on:** {H-21}, {D-05}, {D-07}"
+    },
+    {
+      "id": "A-06",
+      "title": "[A-06] Authentication and principals",
+      "milestone": "M8 - Auth, approvals and control",
+      "labels": [
+        "part:harness",
+        "type:feature",
+        "area:api",
+        "area:security",
+        "priority:p0"
+      ],
+      "summary": "Implement ADR-06 for the API; audit every management command.",
+      "scope": [
+        "Token/session auth",
+        "Roles: viewer, approver, operator",
+        "Secrets never in browser localStorage"
+      ],
+      "acceptance": [
+        "Unauthenticated mutating requests rejected (test)"
+      ],
+      "depends_on": [
+        "A-02",
+        "ADR-06"
+      ],
+      "body": "Implement ADR-06 for the API; audit every management command.\n\n### Scope\n- Token/session auth\n- Roles: viewer, approver, operator\n- Secrets never in browser localStorage\n\n### Acceptance criteria\n- [ ] Unauthenticated mutating requests rejected (test)\n\n**Depends on:** {A-02}, {ADR-06}"
+    },
+    {
+      "id": "A-07",
+      "title": "[A-07] Mutating endpoints via command records",
+      "milestone": "M8 - Auth, approvals and control",
+      "labels": [
+        "part:harness",
+        "type:feature",
+        "area:api",
+        "priority:p0"
+      ],
+      "summary": "Approve/reject (CAS), cancel request, reconcile request - all written as command records.",
+      "scope": [
+        "Plain args endpoint for approvers only"
+      ],
+      "acceptance": [
+        "CLI and API approvals race safely (test)",
+        "API never calls into the agent process"
+      ],
+      "depends_on": [
+        "A-06",
+        "H-18",
+        "ADR-01"
+      ],
+      "body": "Approve/reject (CAS), cancel request, reconcile request - all written as command records.\n\n### Scope\n- Plain args endpoint for approvers only\n\n### Acceptance criteria\n- [ ] CLI and API approvals race safely (test)\n- [ ] API never calls into the agent process\n\n**Depends on:** {A-06}, {H-18}, {ADR-01}"
+    },
+    {
+      "id": "A-08",
+      "title": "[A-08] Security review of the approval path",
+      "milestone": "M8 - Auth, approvals and control",
+      "labels": [
+        "part:harness",
+        "type:test",
+        "area:security",
+        "priority:p0"
+      ],
+      "summary": "Verify an agent in the same environment cannot approve via CLI, API, or database.",
+      "scope": [
+        "Threat-model tests from ADR-06",
+        "Written review"
+      ],
+      "acceptance": [
+        "Review merged; findings fixed or documented as limits"
+      ],
+      "depends_on": [
+        "A-07"
+      ],
+      "body": "Verify an agent in the same environment cannot approve via CLI, API, or database.\n\n### Scope\n- Threat-model tests from ADR-06\n- Written review\n\n### Acceptance criteria\n- [ ] Review merged; findings fixed or documented as limits\n\n**Depends on:** {A-07}"
+    },
+    {
+      "id": "D-09",
+      "title": "[D-09] Login and session handling",
+      "milestone": "M8 - Auth, approvals and control",
+      "labels": [
+        "part:dashboard",
+        "type:feature",
+        "area:ui",
+        "area:security",
+        "priority:p0"
+      ],
+      "summary": "Login flow and role-aware UI.",
+      "scope": [],
+      "acceptance": [
+        "Viewer cannot see approval or control actions"
+      ],
+      "depends_on": [
+        "A-06",
+        "D-02"
+      ],
+      "body": "Login flow and role-aware UI.\n\n### Acceptance criteria\n- [ ] Viewer cannot see approval or control actions\n\n**Depends on:** {A-06}, {D-02}"
+    },
+    {
+      "id": "D-10",
+      "title": "[D-10] Approval inbox",
+      "milestone": "M8 - Auth, approvals and control",
+      "labels": [
+        "part:dashboard",
+        "type:feature",
+        "area:ui",
+        "area:security",
+        "priority:p0"
+      ],
+      "summary": "Pending approvals with exact arguments for approvers, expiry countdown, explicit confirmation.",
+      "scope": [],
+      "acceptance": [
+        "Expired approvals cannot be submitted",
+        "Backend rejection shown clearly"
+      ],
+      "depends_on": [
+        "A-07",
+        "D-09"
+      ],
+      "body": "Pending approvals with exact arguments for approvers, expiry countdown, explicit confirmation.\n\n### Acceptance criteria\n- [ ] Expired approvals cannot be submitted\n- [ ] Backend rejection shown clearly\n\n**Depends on:** {A-07}, {D-09}"
+    },
+    {
+      "id": "D-11",
+      "title": "[D-11] Cancel and reconcile controls",
+      "milestone": "M8 - Auth, approvals and control",
+      "labels": [
+        "part:dashboard",
+        "type:feature",
+        "area:ui",
+        "priority:p1"
+      ],
+      "summary": "Request cancellation and reconciliation; show command status until consumed.",
+      "scope": [],
+      "acceptance": [
+        "UI states cancellation is cooperative"
+      ],
+      "depends_on": [
+        "A-07",
+        "D-07"
+      ],
+      "body": "Request cancellation and reconciliation; show command status until consumed.\n\n### Acceptance criteria\n- [ ] UI states cancellation is cooperative\n\n**Depends on:** {A-07}, {D-07}"
+    }
+  ]
+}

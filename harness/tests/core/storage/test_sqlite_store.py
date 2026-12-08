@@ -29,7 +29,7 @@ def db_path(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def store(db_path: Path) -> Iterator[SqliteStore]:
-    s = SqliteStore(db_path)
+    s = SqliteStore(db_path, require_events=False)
     yield s
     s.close()
 
@@ -320,7 +320,7 @@ def test_events_have_no_update_method(store: SqliteStore) -> None:
 
 def test_data_survives_process_restart(db_path: Path) -> None:
     g = build_graph()
-    store = SqliteStore(db_path)
+    store = SqliteStore(db_path, require_events=False)
     with store.transaction() as tx:
         insert_graph(tx, g)
     store.close()

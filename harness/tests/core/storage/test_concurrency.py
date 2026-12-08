@@ -26,7 +26,9 @@ def worker(
     """Write as fast as possible until the deadline; report writes made and any error."""
     writes = 0
     try:
-        store = SqliteStore(Path(db_path))  # every process also races the migrations
+        store = SqliteStore(
+            Path(db_path), require_events=False
+        )  # every process also races the migrations
         while time.time() < start_at:
             time.sleep(0.001)
         agent = Agent(name=f"agent-{role}")

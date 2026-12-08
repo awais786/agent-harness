@@ -19,6 +19,7 @@ from typing import Protocol, TypeVar
 
 from pydantic import BaseModel
 
+from agent_harness.core.enums import EventType
 from agent_harness.core.models import (
     ActionDefinition,
     ActionExecution,
@@ -83,6 +84,23 @@ class EventRepository(AppendOnlyRepository[ExecutionEvent], Protocol):
         self, run_id: str, *, after_seq: int = 0, limit: int | None = None
     ) -> list[ExecutionEvent]:
         """A run's events with seq > after_seq, in seq order."""
+        ...
+
+    def last_seq(self, run_id: str) -> int:
+        """The highest seq recorded for the run, or 0."""
+        ...
+
+    def query(
+        self,
+        *,
+        run_id: str | None = None,
+        action_execution_id: str | None = None,
+        types: Sequence[EventType] | None = None,
+        after_seq: int = 0,
+        limit: int | None = None,
+    ) -> list[ExecutionEvent]:
+        """Events matching every given filter: in seq order when `run_id` is given,
+        otherwise in insertion order."""
         ...
 
 

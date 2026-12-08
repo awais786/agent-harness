@@ -33,4 +33,18 @@ Each cell is the event recorded for that change. Pairs not listed are invalid.
 | RECOVERY_REQUIRED | RUNNING `run.resumed` · FAILED `run.failed` · CANCELLED `run.cancelled` |
 | COMPLETED, FAILED, REJECTED, CANCELLED, TIMED_OUT | none (terminal) |
 
-`run.waiting_approval`, `run.recovery_required`, `run.rejected` and `run.resumed` were added to the FR-11 event list for this table (new event types: no schema-version change under ADR-03). Action transitions are defined with the gateway (H-08).
+`run.waiting_approval`, `run.recovery_required`, `run.rejected` and `run.resumed` were added to the FR-11 event list for this table (new event types: no schema-version change under ADR-03). Action transitions are below.
+
+### Action transitions (added 2026-12-09, H-08)
+
+| From | Allowed targets and events |
+|---|---|
+| PENDING | AUTHORIZED `action.policy_evaluated` · DENIED `action.denied` · WAITING_APPROVAL `action.approval_requested` · CANCELLED `action.cancelled` |
+| WAITING_APPROVAL | AUTHORIZED `action.approved` · REJECTED `action.rejected` · EXPIRED `approval.expired` · CANCELLED `action.cancelled` |
+| AUTHORIZED | EXECUTING `action.started` · CANCELLED `action.cancelled` |
+| EXECUTING | SUCCEEDED `action.completed` · FAILED `action.failed` · OUTCOME_UNKNOWN `action.outcome_unknown` · REQUIRES_RECONCILIATION `recovery.required` |
+| OUTCOME_UNKNOWN | REQUIRES_RECONCILIATION `recovery.required` · SUCCEEDED `recovery.completed` · FAILED `recovery.completed` |
+| REQUIRES_RECONCILIATION | SUCCEEDED `recovery.completed` · FAILED `recovery.completed` |
+| DENIED, REJECTED, EXPIRED, CANCELLED, SUCCEEDED, FAILED | none (terminal) |
+
+An uncertain action (EXECUTING, OUTCOME_UNKNOWN, REQUIRES_RECONCILIATION) can never return to AUTHORIZED or EXECUTING: it is settled only by reconciliation (FR-09). `action.cancelled` was added to FR-11 for this table.

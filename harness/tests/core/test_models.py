@@ -120,6 +120,7 @@ def test_event_types_match_spec() -> None:
         "action.requested", "action.policy_evaluated", "action.denied",
         "action.approval_requested", "action.approved", "action.rejected", "approval.expired",
         "action.started", "action.completed", "action.failed", "action.outcome_unknown",
+        "action.cancelled",
         "verification.passed", "verification.failed",
         "budget.exceeded",
         "recovery.required", "reconciliation.requested", "reconciliation.started",

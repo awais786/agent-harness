@@ -13,7 +13,7 @@ Only the exception's type is recorded: its message could contain secrets.
 """
 
 import asyncio
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Self
@@ -22,29 +22,32 @@ from agent_harness.core.actions import ActionFunction, ActionRegistry
 from agent_harness.core.enums import ActorKind, EventType, RunState
 from agent_harness.core.errors import AgentDisabledError, AgentNotFoundError
 from agent_harness.core.events import record_event
-from agent_harness.core.models import Agent, JsonObject, Principal, Run
+from agent_harness.core.gateway import ActionGateway, GatewayResult
+from agent_harness.core.models import HARNESS_ACTOR, Agent, JsonObject, Principal, Run
+from agent_harness.core.policy import DENY_ALL, PolicyEvaluator
 from agent_harness.core.runs import TERMINAL_RUN_STATES, transition_run
 from agent_harness.core.storage import Store
 
 __all__ = ["HARNESS_ACTOR", "Harness", "RunContext"]
 
-HARNESS_ACTOR = Principal(kind=ActorKind.SYSTEM, id="harness")
-"""The actor recorded for changes the harness makes on its own."""
-
 
 class Harness:
     """Execution-control layer for one project's agents, backed by a `Store`."""
 
-    def __init__(self, store: Store) -> None:
+    def __init__(self, store: Store, *, policy: PolicyEvaluator | None = None) -> None:
+        """`policy` decides every action call. Without one, every call is denied (fail
+        closed) until a policy is configured."""
         self.store = store
         self.actions = ActionRegistry(store)
+        self.policy = policy or DENY_ALL
+        self.gateway = ActionGateway(store, self.actions, self.policy)
 
     @classmethod
-    def sqlite(cls, path: str | Path) -> Self:
+    def sqlite(cls, path: str | Path, *, policy: PolicyEvaluator | None = None) -> Self:
         """A harness backed by the SQLite database at `path` (created if missing)."""
         from agent_harness.core.storage.sqlite import SqliteStore
 
-        return cls(SqliteStore(path))
+        return cls(SqliteStore(path), policy=policy)
 
     def close(self) -> None:
         self.store.close()
@@ -153,17 +156,17 @@ class Harness:
     async def run(self, *, agent: str) -> AsyncIterator["RunContext"]:
         """Create and start a run; finish it when the block exits (see module docstring)."""
         ctx = RunContext(self, self.create_run(agent), agent_name=agent)
-        ctx.transition(RunState.RUNNING)
+        ctx._transition(RunState.RUNNING)
         try:
             yield ctx
         except asyncio.CancelledError:
-            ctx.finish_if_open(RunState.CANCELLED)
+            ctx._finish_if_open(RunState.CANCELLED)
             raise
         except BaseException as exc:
-            ctx.finish_if_open(RunState.FAILED, failure_reason=type(exc).__name__)
+            ctx._finish_if_open(RunState.FAILED, failure_reason=type(exc).__name__)
             raise
         else:
-            ctx.finish_if_open(RunState.COMPLETED)
+            ctx._finish_if_open(RunState.COMPLETED)
 
 
 class RunContext:
@@ -187,16 +190,24 @@ class RunContext:
         """The run as last written by this context."""
         return self._run
 
+    async def call(
+        self, action: str, arguments: Mapping[str, object] | None = None
+    ) -> GatewayResult:
+        """Request a registered action through the Action Gateway: the only way to execute one."""
+        return await self._harness.gateway.call(
+            self._run.id, action, arguments or {}, agent=self._agent
+        )
+
     def complete(self, *, claimed_result: JsonObject | None = None) -> None:
         """Finish the run. `claimed_result` is the agent's own account: stored as a claim,
         never as evidence (ADR-04)."""
-        self.transition(RunState.COMPLETED, actor=self._agent, claimed_result=claimed_result)
+        self._transition(RunState.COMPLETED, actor=self._agent, claimed_result=claimed_result)
 
     def fail(self, reason: str) -> None:
         """Finish the run as FAILED. `reason` is stored and shown: keep secrets out of it."""
-        self.transition(RunState.FAILED, failure_reason=reason)
+        self._transition(RunState.FAILED, failure_reason=reason)
 
-    def transition(
+    def _transition(
         self,
         target: RunState,
         *,
@@ -214,6 +225,11 @@ class RunContext:
                 failure_reason=failure_reason,
             )
 
-    def finish_if_open(self, target: RunState, *, failure_reason: str | None = None) -> None:
+    def _finish_if_open(self, target: RunState, *, failure_reason: str | None = None) -> None:
+        """Finish the run unless it has already ended, here or in another process
+        (e.g. a cancel applied by the CLI): the stored state wins over this cached copy."""
+        with self._harness.store.read() as tx:
+            stored = tx.runs.get(id=self._run.id)
+        self._run = stored or self._run  # runs are never deleted; keep the copy if so
         if self._run.state not in TERMINAL_RUN_STATES:
-            self.transition(target, failure_reason=failure_reason)
+            self._transition(target, failure_reason=failure_reason)

@@ -213,7 +213,7 @@ run.cancelled  run.timed_out  run.waiting_approval  run.recovery_required
 run.rejected  run.resumed
 action.requested  action.policy_evaluated  action.denied
 action.approval_requested  action.approved  action.rejected  approval.expired
-action.started  action.completed  action.failed  action.outcome_unknown
+action.started  action.completed  action.failed  action.outcome_unknown  action.cancelled
 verification.passed  verification.failed
 budget.exceeded
 recovery.required  reconciliation.requested  reconciliation.started  recovery.completed

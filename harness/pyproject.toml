@@ -56,7 +56,7 @@ select = [
 # --- mypy -----------------------------------------------------------------
 [tool.mypy]
 python_version = "3.12"
-files = ["src", "tests"]
+files = ["src", "tests", "examples"]
 # Strict for the whole package; CLAUDE.md requires it at least for core.
 # Note: `strict` inside [[tool.mypy.overrides]] is not scoped per module (verified with mypy 2.4),
 # so relax individual connector modules with specific flags if ever needed.

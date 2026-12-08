@@ -24,6 +24,7 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
+from agent_harness.core.enums import EventType
 from agent_harness.core.models import (
     ActionDefinition,
     ActionExecution,
@@ -132,6 +133,8 @@ class _Spec[M: BaseModel]:
     model: type[M]
     key: tuple[str, ...]
     columns: tuple[str, ...]
+    state_column: str | None = None
+    """Set for tables whose rows have a lifecycle; changing it requires an event (H-04)."""
 
 
 class _Transaction:
@@ -141,6 +144,8 @@ class _Transaction:
         self._conn = conn
         self._writable = writable
         self._open = True
+        self._state_changes: list[str] = []
+        self._events_recorded = 0
         self.agents = _Repository(self, _AGENTS)
         self.runs = _Repository(self, _RUNS)
         self.budgets = _Repository(self, _BUDGETS)
@@ -156,6 +161,22 @@ class _Transaction:
 
     def close(self) -> None:
         self._open = False
+
+    def note_state_change(self, description: str) -> None:
+        self._state_changes.append(description)
+
+    def note_event(self) -> None:
+        self._events_recorded += 1
+
+    def check_events(self) -> None:
+        """No state change without its event (FR-11, ADR-04): each state change in this
+        transaction needs at least one event recorded in the same transaction."""
+        if len(self._state_changes) > self._events_recorded:
+            raise StorageError(
+                f"state change without an event: {len(self._state_changes)} state change(s) "
+                f"({'; '.join(self._state_changes)}) but {self._events_recorded} event(s) "
+                "recorded in this transaction; use agent_harness.core.events.record_event"
+            )
 
     def execute(self, sql: str, params: Sequence[object] = (), *, write: bool) -> sqlite3.Cursor:
         if not self._open:
@@ -236,6 +257,10 @@ class _AppendOnlyRepository[M: BaseModel](_ReadRepository[M]):
             params,
             write=True,
         )
+        if self._spec.state_column:
+            self._tx.note_state_change(
+                f"new {self._spec.table} row in {getattr(model, self._spec.state_column)}"
+            )
 
 
 class _Repository[M: BaseModel](_AppendOnlyRepository[M]):
@@ -249,16 +274,73 @@ class _Repository[M: BaseModel](_AppendOnlyRepository[M]):
         params.append(model.model_dump_json())
         params += [_to_sql(getattr(model, name)) for name in self._spec.key]
         params += [_to_sql(value) for value in expect.values()]
+        before = self._state_of(model)
         cursor = self._tx.execute(
             f"UPDATE {self._spec.table} SET {assignments} "  # noqa: S608 - names are fixed
             f"WHERE {' AND '.join(f'{name} = ?' for name in conditions)}",
             params,
             write=True,
         )
-        return cursor.rowcount == 1
+        updated = cursor.rowcount == 1
+        after = (
+            _to_sql(getattr(model, self._spec.state_column)) if self._spec.state_column else None
+        )
+        if updated and before != after:
+            self._tx.note_state_change(f"{self._spec.table} {before} -> {after}")
+        return updated
+
+    def _state_of(self, model: M) -> object:
+        """The stored state column of `model`'s row, or None if untracked or missing."""
+        if not self._spec.state_column:
+            return None
+        where = " AND ".join(f"{name} = ?" for name in self._spec.key)
+        row = self._tx.execute(
+            f"SELECT {self._spec.state_column} FROM {self._spec.table} "  # noqa: S608 - fixed
+            f"WHERE {where}",
+            [_to_sql(getattr(model, name)) for name in self._spec.key],
+            write=False,
+        ).fetchone()
+        return None if row is None else row[0]
 
 
 class _EventRepository(_AppendOnlyRepository[ExecutionEvent]):
+    def insert(self, model: ExecutionEvent) -> None:
+        super().insert(model)
+        self._tx.note_event()
+
+    def last_seq(self, run_id: str) -> int:
+        row = self._tx.execute(
+            "SELECT coalesce(max(seq), 0) FROM events WHERE run_id = ?", [run_id], write=False
+        ).fetchone()
+        return int(row[0])
+
+    def query(
+        self,
+        *,
+        run_id: str | None = None,
+        action_execution_id: str | None = None,
+        types: Sequence[EventType] | None = None,
+        after_seq: int = 0,
+        limit: int | None = None,
+    ) -> list[ExecutionEvent]:
+        conditions = ["seq > ?"]
+        params: list[object] = [after_seq]
+        if run_id is not None:
+            conditions.append("run_id = ?")
+            params.append(run_id)
+        if action_execution_id is not None:
+            conditions.append("action_execution_id = ?")
+            params.append(action_execution_id)
+        if types:
+            conditions.append(f"type IN ({', '.join('?' * len(types))})")
+            params += [_to_sql(t) for t in types]
+        sql = f"SELECT data FROM events WHERE {' AND '.join(conditions)}"  # noqa: S608 - fixed
+        sql += " ORDER BY seq, rowid" if run_id is not None else " ORDER BY rowid"
+        if limit is not None:
+            sql += " LIMIT ?"
+            params.append(limit)
+        return self._load(self._tx.execute(sql, params, write=False).fetchall())
+
     def list_for_run(
         self, run_id: str, *, after_seq: int = 0, limit: int | None = None
     ) -> list[ExecutionEvent]:
@@ -271,7 +353,7 @@ class _EventRepository(_AppendOnlyRepository[ExecutionEvent]):
 
 
 _AGENTS = _Spec("agents", Agent, ("id",), ("id", "name", "created_at"))
-_RUNS = _Spec("runs", Run, ("id",), ("id", "agent_id", "state", "created_at"))
+_RUNS = _Spec("runs", Run, ("id",), ("id", "agent_id", "state", "created_at"), "state")
 _BUDGETS = _Spec("budgets", Budget, ("run_id",), ("run_id",))
 _ACTION_DEFINITIONS = _Spec(
     "action_definitions", ActionDefinition, ("name", "version"), ("name", "version")
@@ -281,6 +363,7 @@ _ACTION_EXECUTIONS = _Spec(
     ActionExecution,
     ("id",),
     ("id", "run_id", "action_name", "state", "idempotency_key", "created_at"),
+    "state",
 )
 _SENSITIVE_ARGUMENTS = _Spec(
     "sensitive_arguments",
@@ -297,8 +380,11 @@ _APPROVALS = _Spec(
     Approval,
     ("id",),
     ("id", "run_id", "action_execution_id", "status", "expires_at"),
+    "status",
 )
-_COMMANDS = _Spec("commands", Command, ("id",), ("id", "run_id", "type", "status", "created_at"))
+_COMMANDS = _Spec(
+    "commands", Command, ("id",), ("id", "run_id", "type", "status", "created_at"), "status"
+)
 _EVENTS = _Spec(
     "events",
     ExecutionEvent,
@@ -341,7 +427,19 @@ def _enable_wal(conn: sqlite3.Connection) -> None:
 class SqliteStore:
     """SQLite implementation of `agent_harness.core.storage.Store`."""
 
-    def __init__(self, path: str | Path, *, migrations: Sequence[Migration] | None = None) -> None:
+    def __init__(
+        self,
+        path: str | Path,
+        *,
+        migrations: Sequence[Migration] | None = None,
+        require_events: bool = True,
+    ) -> None:
+        """Open (and migrate) the database at `path`.
+
+        `require_events=False` disables the "no state change without its event" check; it
+        exists only for tests of the storage mechanics themselves.
+        """
+        self._require_events = require_events
         self._conn = sqlite3.connect(
             path, isolation_level=None, timeout=BUSY_TIMEOUT_MS / 1000, check_same_thread=True
         )
@@ -371,6 +469,8 @@ class SqliteStore:
             tx.execute(begin, write=False)
             try:
                 yield tx
+                if writable and self._require_events:
+                    tx.check_events()
             except BaseException:
                 self._conn.execute("ROLLBACK")
                 raise

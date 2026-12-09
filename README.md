@@ -481,7 +481,49 @@ other.commands.decide(sign_decision(key, approval, "approve", "alice"))
 - An **approve/reject** goes through the same checks as `harness.approvals.decide`. It is applied by the writer if that process knows the approver's public key; otherwise the agent's gateway verifies and applies it at its next check.
 - Each command is applied at most once, and writing and applying it are both recorded as events.
 
-Coming next: `harness approve <id>` and `harness cancel <run>` in a terminal ([#28](../../issues/28)).
+### From a terminal: the `agent-harness` command
+
+```bash
+agent-harness init                      # a starter harness.yaml
+agent-harness keys init                 # your approver key pair; prints the line for approvers:
+agent-harness config validate
+
+agent-harness approvals list            # what is waiting (arguments redacted)
+agent-harness approvals inspect 444aee14
+agent-harness approvals approve 444aee14   # shows the full request, asks, signs with your key
+agent-harness approvals reject 444aee14
+
+agent-harness runs list [--state running] [--agent payer]
+agent-harness runs inspect 3513cd9f     # state, budget, every event
+agent-harness runs cancel 3513cd9f
+agent-harness actions list 3513cd9f
+agent-harness agents list
+```
+
+What happens while an agent waits:
+
+```
+$ agent-harness approvals list
+APPROVAL  ACTION    STATUS   ARGUMENTS                      EXPIRES
+444aee14  transfer  pending  {"amount": 500, "to": "ACME"}  2026-12-09 15:06:20
+
+$ agent-harness approvals approve 444aee14
+action       transfer
+arguments    {"amount": 500, "to": "ACME"}
+reason       amount above 100
+approve this as alice? [y/N]: y
+transfer approved by alice
+```
+
+The agent's waiting call then runs and returns `succeeded`.
+
+- IDs can be shortened to any unique prefix.
+- `keys init` writes the private key to `~/.config/agent-harness/keys/<you>.key`, readable only by you. Set `AGENT_HARNESS_KEY_DIR` to keep it elsewhere, but never inside the harness data folder.
+- The approver is `$AGENT_HARNESS_PRINCIPAL`, your OS user name, or `--as`. They must be listed in `approvers`. A key file other users can read is refused.
+- Approve and reject go through command records and the same checks as everywhere else (signature, exact arguments, single use).
+- `--config` (or `AGENT_HARNESS_CONFIG`) picks the config file; the default is `./harness.yaml`.
+- Plain arguments are shown only by `inspect` and the approve/reject prompt. Lists show them redacted.
+- Not yet: `reconcile` (H-16), `eval run`, `serve` (the dashboard API).
 
 **Limits (ADR-06):** if the agent can read an approver's private key, or change the list of approvers, approvals can't be guaranteed. Run the agent as a different OS user (or in a container) from the approvers.
 
@@ -643,7 +685,8 @@ agent-harness/
 │   │   │   ├── models.py, enums.py  the data model
 │   │   │   ├── runs.py, action_states.py, events.py
 │   │   │   └── storage/             SQLite store and migrations
-│   │   └── connectors/tool_schema.py   OpenAI / Anthropic tool calls
+│   │   ├── connectors/tool_schema.py   OpenAI / Anthropic tool calls
+│   │   └── cli/main.py              the agent-harness command
 │   ├── examples/                    the demos
 │   └── tests/
 ├── specs/                           what we are building (harness, dashboard)

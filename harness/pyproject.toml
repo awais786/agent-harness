@@ -10,6 +10,7 @@ dependencies = [
     "cryptography>=43",
     "pydantic>=2.10",
     "pyyaml>=6",
+    "typer>=0.15",
 ]
 classifiers = [
     "Development Status :: 2 - Pre-Alpha",
@@ -18,6 +19,9 @@ classifiers = [
     "Programming Language :: Python :: 3.13",
     "Typing :: Typed",
 ]
+
+[project.scripts]
+agent-harness = "agentic_harness_core.cli:main"
 
 [project.urls]
 Repository = "https://github.com/awais786/agent-harness"

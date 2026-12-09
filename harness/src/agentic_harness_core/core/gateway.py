@@ -37,6 +37,7 @@ from agentic_harness_core.core.enums import (
 )
 from agentic_harness_core.core.errors import ActionInputError, ActionNotFoundError
 from agentic_harness_core.core.events import record_event
+from agentic_harness_core.core.failures import classify_exception
 from agentic_harness_core.core.models import (
     HARNESS_ACTOR,
     ActionExecution,
@@ -312,9 +313,10 @@ class ActionGateway:
             )  # fmt: skip
             raise
         except Exception as exc:
+            classified = classify_exception(exc)
             return self._finish(
-                run, execution, ActionState.FAILED, FailureCategory.ACTION_FAILURE,
-                type(exc).__name__,
+                run, execution, classified.state, classified.category,
+                scrub_text(classified.message, self._secrets),
             )  # fmt: skip
 
         try:

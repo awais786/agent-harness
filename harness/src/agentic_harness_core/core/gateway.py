@@ -25,6 +25,7 @@ import asyncio
 import hashlib
 import re
 from collections.abc import Mapping
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from enum import StrEnum
 
@@ -62,7 +63,14 @@ from agentic_harness_core.core.redaction import SecretValues, scrub_object, scru
 from agentic_harness_core.core.runs import transition_run
 from agentic_harness_core.core.storage import Store, Transaction
 
-__all__ = ["ActionGateway", "GatewayError", "GatewayResult", "GatewayStatus", "idempotency_key"]
+__all__ = [
+    "ActionGateway",
+    "GatewayError",
+    "GatewayResult",
+    "GatewayStatus",
+    "current_idempotency_key",
+    "idempotency_key",
+]
 
 _VALID_NAME = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _JSON_OBJECT: TypeAdapter[JsonObject] = TypeAdapter(JsonObject)
@@ -102,6 +110,27 @@ class GatewayResult(BaseModel):
     error: GatewayError | None = None
     approval_id: str | None = None
     """Set when the call needs a human decision: the approval to decide (H-13)."""
+    idempotency_key: str | None = None
+    """The call's key (ADR-08): pass it back as `idempotency_key` to repeat the call safely."""
+    duplicate: bool = False
+    """True if an earlier call with the same key answered this one: nothing ran again."""
+
+
+_CURRENT_KEY: ContextVar[str | None] = ContextVar("idempotency_key", default=None)
+_IN_PROGRESS = (
+    ActionState.PENDING,
+    ActionState.WAITING_APPROVAL,
+    ActionState.AUTHORIZED,
+    ActionState.EXECUTING,
+)
+_UNKNOWN = (ActionState.OUTCOME_UNKNOWN, ActionState.REQUIRES_RECONCILIATION)
+_INTERRUPTED = "interrupted while executing (the process stopped); the action may have taken effect"
+
+
+def current_idempotency_key() -> str | None:
+    """Inside a running action: its idempotency key, to pass to the external service (for
+    example as a broker's client order ID) so it can drop duplicates too. None elsewhere."""
+    return _CURRENT_KEY.get()
 
 
 def idempotency_key(run_id: str, action_name: str, step_seq: int) -> str:
@@ -148,13 +177,37 @@ class ActionGateway:
         self._secrets = secrets if secrets is not None else SecretValues()
         self._approvals = approvals if approvals is not None else ApprovalManager(store)
         self._commands = commands if commands is not None else Commands(store, self._approvals)
+        self._in_flight: set[str] = set()  # executions this process is running right now
 
     async def call(
-        self, run_id: str, action: str, arguments: Mapping[str, object], *, agent: Principal
+        self,
+        run_id: str,
+        action: str,
+        arguments: Mapping[str, object],
+        *,
+        agent: Principal,
+        idempotency_key: str | None = None,
     ) -> GatewayResult:
-        """Request `action` with `arguments` on behalf of the agent running `run_id`."""
+        """Request `action` with `arguments` on behalf of the agent running `run_id`.
+        `idempotency_key` comes from the application, never the agent (ADR-08)."""
         self._apply_commands(run_id)  # ADR-01: e.g. a cancel from the CLI counts from now
-        outcome = self._authorize(run_id, action, arguments, agent=agent)
+        result = await self._call(run_id, action, arguments, agent, idempotency_key)
+        if result.action_execution_id is not None and result.idempotency_key is None:
+            with self._store.read() as tx:
+                execution = tx.action_executions.get(id=result.action_execution_id)
+            assert execution is not None  # noqa: S101
+            result = result.model_copy(update={"idempotency_key": execution.idempotency_key})
+        return result
+
+    async def _call(
+        self,
+        run_id: str,
+        action: str,
+        arguments: Mapping[str, object],
+        agent: Principal,
+        key: str | None,
+    ) -> GatewayResult:
+        outcome = self._authorize(run_id, action, arguments, agent=agent, key=key)
         if isinstance(outcome, GatewayResult):
             return outcome
         if isinstance(outcome, _Waiting):
@@ -174,7 +227,13 @@ class ActionGateway:
     # --- steps 1-6: everything before the external call, in one short transaction -------------
 
     def _authorize(
-        self, run_id: str, action: str, arguments: Mapping[str, object], *, agent: Principal
+        self,
+        run_id: str,
+        action: str,
+        arguments: Mapping[str, object],
+        *,
+        agent: Principal,
+        key: str | None = None,
     ) -> GatewayResult | _Waiting | tuple[Run, ActionExecution, RegisteredAction, BaseModel]:
         with self._store.transaction() as tx:
             run = tx.runs.get(id=run_id)
@@ -216,6 +275,21 @@ class ActionGateway:
                 )
 
             definition = registered.definition
+            if key is not None and not 1 <= len(key) <= 256:
+                return self._refuse(tx, run, action, "idempotency key must be 1 to 256 characters",
+                                    FailureCategory.POLICY)  # fmt: skip
+            if key is None and definition.idempotency == "required":
+                return self._refuse(
+                    tx, run, action,
+                    f"{definition.name} needs an idempotency key from the application",
+                    FailureCategory.POLICY,
+                )  # fmt: skip
+            if key is not None:
+                existing = tx.action_executions.find(
+                    where={"action_name": definition.name, "idempotency_key": key}
+                )
+                if existing:
+                    return self._duplicate(tx, run, existing[0], registered, validated)
             step_seq = len(
                 tx.action_executions.find(where={"run_id": run.id, "action_name": action})
             )
@@ -224,7 +298,7 @@ class ActionGateway:
                 action_name=definition.name,
                 action_version=definition.version,
                 step_seq=step_seq + 1,
-                idempotency_key=idempotency_key(run.id, definition.name, step_seq + 1),
+                idempotency_key=key or idempotency_key(run.id, definition.name, step_seq + 1),
                 redacted_arguments=registered.redact(validated),
             )
             tx.action_executions.insert(execution)
@@ -493,6 +567,109 @@ class ActionGateway:
             error=GatewayError(category=category, message=reason),
         )  # fmt: skip
 
+    # --- duplicates and recovery (ADR-08) ----------------------------------------------------
+
+    def _duplicate(
+        self,
+        tx: Transaction,
+        run: Run,
+        existing: ActionExecution,
+        registered: RegisteredAction,
+        validated: BaseModel,
+    ) -> GatewayResult:
+        """A call whose key was used before: never runs again. Answered from the earlier
+        attempt's state, and recorded on it as a duplicate request."""
+        key = existing.idempotency_key
+        name = existing.action_name
+        first_run = tx.runs.get(id=existing.run_id)
+        assert first_run is not None  # noqa: S101
+        if first_run.agent_id != run.agent_id:
+            return self._refuse(tx, run, name, f"idempotency key {key} belongs to another agent",
+                                FailureCategory.POLICY)  # fmt: skip
+        stored = tx.sensitive_arguments.get(action_execution_id=existing.id)
+        same = (
+            stored.arguments == validated.model_dump(mode="json")
+            if stored is not None
+            else existing.redacted_arguments == registered.redact(validated)
+        )
+        if not same:
+            return self._refuse(
+                tx, run, name, f"idempotency key {key} was already used with different arguments",
+                FailureCategory.POLICY,
+            )  # fmt: skip
+
+        result: JsonObject | None = None
+        error: GatewayError | None = None
+        state = existing.state
+        if state is ActionState.SUCCEEDED:
+            status, outcome, result = (
+                GatewayStatus.SUCCEEDED,
+                "returned the stored result",
+                existing.result,
+            )
+        else:
+            if state is ActionState.FAILED:
+                status, category = GatewayStatus.FAILED, existing.failure_category
+                outcome = (f"an earlier attempt with this key failed: {existing.failure_message}; "
+                           "it is not retried")  # fmt: skip
+            elif state in _UNKNOWN:
+                status, category = (
+                    GatewayStatus.OUTCOME_UNKNOWN,
+                    FailureCategory.UNKNOWN_EXTERNAL_OUTCOME,
+                )
+                outcome = ("the outcome of an earlier attempt with this key is unknown; it must be "
+                           "reconciled before the key can be used again")  # fmt: skip
+            elif state in _IN_PROGRESS:
+                status, category = GatewayStatus.DENIED, FailureCategory.POLICY
+                outcome = ("an earlier attempt with this key is still in progress, or was "
+                           "interrupted (call harness.recover() after a crash)")  # fmt: skip
+            else:
+                status, category = GatewayStatus.DENIED, FailureCategory.POLICY
+                outcome = (
+                    f"an earlier attempt with this key ended {state}; use a new key to try again"
+                )
+            error = GatewayError(
+                category=category or FailureCategory.ACTION_FAILURE, message=outcome
+            )
+        same_run = existing.run_id == run.id
+        payload: JsonObject = {"action": name, "arguments": registered.redact(validated),
+                               "duplicate": True, "outcome": outcome}  # fmt: skip
+        if not same_run:
+            payload["duplicate_of"] = existing.id
+        record_event(tx, type=EventType.ACTION_REQUESTED, run=run, actor=HARNESS_ACTOR,
+                     action_execution_id=existing.id if same_run else None,
+                     payload=payload)  # fmt: skip
+        return GatewayResult(
+            status=status, action=name, action_execution_id=existing.id, result=result,
+            error=error, idempotency_key=key, duplicate=True,
+        )  # fmt: skip
+
+    def recover(self, *, agent: str | None = None) -> list[ActionExecution]:
+        """See `Harness.recover`."""
+        recovered = []
+        with self._store.transaction() as tx:
+            runs: set[str] | None = None
+            if agent is not None:
+                found = tx.agents.find(where={"name": agent})
+                agent_ids = {a.id for a in found}
+                runs = {r.id for r in tx.runs.find() if r.agent_id in agent_ids}
+            for execution in tx.action_executions.find(where={"state": ActionState.EXECUTING}):
+                if execution.id in self._in_flight or (
+                    runs is not None and execution.run_id not in runs
+                ):
+                    continue
+                run = tx.runs.get(id=execution.run_id)
+                assert run is not None  # noqa: S101
+                recovered.append(transition_action(
+                    tx, execution, ActionState.REQUIRES_RECONCILIATION, run=run,
+                    actor=HARNESS_ACTOR, failure_category=FailureCategory.UNKNOWN_EXTERNAL_OUTCOME,
+                    failure_message=_INTERRUPTED,
+                ))  # fmt: skip
+                if run.state is RunState.RUNNING:
+                    transition_run(tx, run, RunState.RECOVERY_REQUIRED, actor=HARNESS_ACTOR,
+                                   failure_reason=_INTERRUPTED)  # fmt: skip
+        return recovered
+
     # --- steps 7-8: write-ahead, call, record the outcome ------------------------------------
 
     async def _execute(
@@ -507,6 +684,22 @@ class ActionGateway:
                 tx, execution, ActionState.EXECUTING, run=run, actor=HARNESS_ACTOR
             )
 
+        self._in_flight.add(execution.id)
+        token = _CURRENT_KEY.set(execution.idempotency_key)
+        try:
+            return await self._call_out(run, execution, registered, arguments)
+        finally:
+            _CURRENT_KEY.reset(token)
+            self._in_flight.discard(execution.id)
+
+    async def _call_out(
+        self,
+        run: Run,
+        execution: ActionExecution,
+        registered: RegisteredAction,
+        arguments: dict[str, object],
+    ) -> GatewayResult:
+        """Call the function (EXECUTING is already committed) and record its outcome."""
         timeout = registered.definition.timeout_seconds
         try:
             async with asyncio.timeout(timeout):

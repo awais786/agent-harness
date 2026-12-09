@@ -286,14 +286,32 @@ class ApprovalManager:
             approval = tx.approvals.get(id=signed.approval_id)
             if approval is None:
                 return DecisionResult(applied=False, reason="unknown approval")
-            run = tx.runs.get(id=approval.run_id)
-            assert run is not None  # an approval always belongs to a stored run  # noqa: S101
-            reason = self._refusal(tx, approval, run, signed)
-            if reason is None:
-                reason = self._apply(tx, approval, run, signed, channel)
-            if reason is not None:
-                self._record(tx, run, approval, signed, applied=False, reason=reason)
-                return DecisionResult(applied=False, reason=reason)
+            return self.decide_in(tx, approval, signed, channel=channel)
+
+    def knows(self, principal_id: str) -> bool:
+        """True if `principal_id` is a registered approver here, so this process can verify
+        their decisions (commands from other approvers are left for the gateway, H-18)."""
+        return principal_id in self._approvers
+
+    def decide_in(
+        self,
+        tx: Transaction,
+        approval: Approval,
+        signed: SignedDecision,
+        *,
+        channel: Channel,
+        command_id: str | None = None,
+    ) -> DecisionResult:
+        """`decide`, inside the caller's transaction (used to apply command records)."""
+        run = tx.runs.get(id=approval.run_id)
+        assert run is not None  # an approval always belongs to a stored run  # noqa: S101
+        reason = self._refusal(tx, approval, run, signed)
+        if reason is None:
+            reason = self._apply(tx, approval, run, signed, channel, command_id)
+        if reason is not None:
+            self._record(tx, run, approval, signed, applied=False, reason=reason,
+                         command_id=command_id)  # fmt: skip
+            return DecisionResult(applied=False, reason=reason)
         verb = "approved" if signed.decision == "approve" else "rejected"
         return DecisionResult(applied=True, reason=f"{verb} by {signed.principal_id}")
 
@@ -333,6 +351,7 @@ class ApprovalManager:
         run: Run,
         signed: SignedDecision,
         channel: Channel,
+        command_id: str | None,
     ) -> str | None:
         decider = Principal(kind=ActorKind.HUMAN, id=signed.principal_id, channel=channel)
         decided = approval.model_copy(
@@ -345,7 +364,7 @@ class ApprovalManager:
         )
         if not tx.approvals.update(decided, expect={"status": ApprovalStatus.PENDING}):
             return "decided by someone else first"
-        self._record(tx, run, approval, signed, applied=True, reason=None)
+        self._record(tx, run, approval, signed, applied=True, reason=None, command_id=command_id)
         execution = tx.action_executions.get(id=approval.action_execution_id)
         assert execution is not None  # noqa: S101
         payload: JsonObject = {"approval_id": approval.id, "decided_by": signed.principal_id}
@@ -370,6 +389,7 @@ class ApprovalManager:
         *,
         applied: bool,
         reason: str | None,
+        command_id: str | None = None,
     ) -> None:
         payload: JsonObject = {
             "approval_id": approval.id,
@@ -379,6 +399,8 @@ class ApprovalManager:
         }
         if reason is not None:
             payload["reason"] = reason
+        if command_id is not None:
+            payload["command_id"] = command_id
         record_event(
             tx,
             type=EventType.COMMAND_APPLIED if applied else EventType.COMMAND_RECEIVED,

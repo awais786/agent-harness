@@ -466,7 +466,21 @@ Two approvers deciding at the same moment: exactly one wins. Before an approved 
 
 If no approver is registered, nobody could ever decide, so the request expires at once instead of waiting. If the waiting agent is cancelled, its request is withdrawn and can no longer be approved.
 
-Coming next: `harness approve <id>` from a terminal ([#27](../../issues/27), [#28](../../issues/28)). Until then, decide with `harness.approvals.decide(...)` from another process that shares the database.
+### From another process: command records
+
+The CLI (and later the dashboard) never calls into the agent's process. It writes a **command** to the shared database:
+
+```python
+other = Harness.sqlite("data.db")                      # a separate process, same database
+other.commands.cancel(run_id, principal)               # the agent's next call is refused
+other.commands.decide(sign_decision(key, approval, "approve", "alice"))
+```
+
+- A **cancel** applies at once: the run becomes `CANCELLED`, the agent's next governed call is refused, and a call waiting for approval stops. The agent isn't interrupted mid-step.
+- An **approve/reject** goes through the same checks as `harness.approvals.decide`. It is applied by the writer if that process knows the approver's public key; otherwise the agent's gateway verifies and applies it at its next check.
+- Each command is applied at most once, and writing and applying it are both recorded as events.
+
+Coming next: `harness approve <id>` and `harness cancel <run>` in a terminal ([#28](../../issues/28)).
 
 **Limits (ADR-06):** if the agent can read an approver's private key, or change the list of approvers, approvals can't be guaranteed. Run the agent as a different OS user (or in a container) from the approvers.
 
@@ -593,6 +607,7 @@ agent-harness/
 │   │   │   ├── failures.py          failure categories; OutcomeUnknownError, ExternalServiceError
 │   │   │   ├── budgets.py           per-run limits and the run deadline
 │   │   │   ├── approvals.py         argument-bound, signed, single-use approvals
+│   │   │   ├── commands.py          cancel / approve / reject from other processes
 │   │   │   ├── harness.py           Harness, RunContext
 │   │   │   ├── models.py, enums.py  the data model
 │   │   │   ├── runs.py, action_states.py, events.py

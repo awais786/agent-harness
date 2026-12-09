@@ -21,6 +21,7 @@ from typing import Self
 
 from agentic_harness_core.core.actions import ActionFunction, ActionRegistry
 from agentic_harness_core.core.approvals import ApprovalManager
+from agentic_harness_core.core.commands import Commands
 from agentic_harness_core.core.enums import ActorKind, EventType, RunState
 from agentic_harness_core.core.errors import (
     AgentDisabledError,
@@ -73,7 +74,11 @@ class Harness:
         self.log_filter = SecretFilter(self.secrets)
         self.approvals = ApprovalManager(store, timeout_seconds=approval_timeout_seconds)
         """Approval requests: list, inspect, decide, expire, verify (H-13)."""
-        self.gateway = ActionGateway(store, self.actions, self.policy, self.secrets, self.approvals)
+        self.commands = Commands(store, self.approvals)
+        """Command records from the CLI or API: cancel, approve, reject (H-18, ADR-01)."""
+        self.gateway = ActionGateway(
+            store, self.actions, self.policy, self.secrets, self.approvals, self.commands
+        )
 
     @classmethod
     def sqlite(

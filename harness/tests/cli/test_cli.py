@@ -170,6 +170,7 @@ def test_runs_list_inspect_and_actions(project: Path) -> None:
     assert code == 0 and "completed" in out and "run.created" in out
     code, out = cli("actions", "list", run_id)
     assert code == 0 and "transfer" in out and "waiting_approval" in out
+    assert "waiting" in out.split("\n")[1].split()  # the ADR-04 display status
     assert "s3cret" not in out  # stored redacted
     harness.close()
 

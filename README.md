@@ -29,6 +29,7 @@ It works with any model or agent runtime: OpenAI, Claude, local models, your own
 - [Budgets](#budgets)
 - [Duplicate protection](#duplicate-protection)
 - [Unknown outcomes and reconciliation](#unknown-outcomes-and-reconciliation)
+- [Verification](#verification)
 - [Config file](#config-file)
 - [Connecting an AI model](#connecting-an-ai-model)
 - [Evidence: what is stored](#evidence-what-is-stored)
@@ -633,6 +634,33 @@ async def transfer(amount: int, to: str) -> dict: ...
 
 A repeat with the same application key may then run again, up to 2 more times. Each retry is a new attempt with its own key (`invoice-42#2`, `invoice-42#3`), so the external system sees a fresh request. Retries also count against the run's `max_retries` budget (config `execution.max_retries`).
 
+## Verification
+
+An action returning "done" is a **claim**. A verifier checks the system of record right after the action succeeds, before the agent gets the answer:
+
+```python
+from agentic_harness_core import VerificationResult, VerifyRequest
+
+@harness.verifier("comment")
+async def comment_exists(request: VerifyRequest) -> VerificationResult:
+    found = await github.get_comment(request.result["comment_id"])
+    if found is None:
+        return VerificationResult.failed("the comment is not on the issue")
+    return VerificationResult.passed({"url": found.url})
+```
+
+| The verifier says | The agent gets | Shown as |
+|---|---|---|
+| `passed(evidence)` | `succeeded`, `verification="passed"` | **verified** |
+| `failed(reason)` | `failed`, category `verification`: "it ran, but verification failed: …" | **failed** |
+| raises, or returns something else | `succeeded`, `verification="pending"` | executed |
+| *(no verifier)* | `succeeded`, `verification=None` | executed |
+
+- The action itself stays `succeeded`, because it ran. The verification is a separate record with its evidence: `harness.verifications(id)`, where the latest one counts.
+- Check again later with `await harness.verify(id)`.
+- `harness.display_status(id)` and `agent-harness actions list` show the combined status: verified, executed, failed, unknown, waiting, blocked or cancelled.
+- Evidence and reasons are scrubbed of secret values.
+
 ## Config file
 
 Instead of setting things up in Python, put them in a `harness.yaml`:
@@ -767,6 +795,8 @@ agent-harness/
 │   │   │   ├── approvals.py         argument-bound, signed, single-use approvals
 │   │   │   ├── commands.py          cancel / approve / reject from other processes
 │   │   │   ├── config.py            harness.yaml: loading and validation
+│   │   │   ├── reconciliation.py    settling unknown outcomes
+│   │   │   ├── verification.py      checking the system of record
 │   │   │   ├── harness.py           Harness, RunContext
 │   │   │   ├── models.py, enums.py  the data model
 │   │   │   ├── runs.py, action_states.py, events.py

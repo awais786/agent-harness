@@ -34,6 +34,7 @@ from agentic_harness_core.core.action_states import transition_action
 from agentic_harness_core.core.actions import ActionRegistry, RegisteredAction
 from agentic_harness_core.core.approvals import ApprovalManager, binding_hash
 from agentic_harness_core.core.budgets import charge_call, charge_execution, record_breach
+from agentic_harness_core.core.commands import Commands
 from agentic_harness_core.core.enums import (
     ActionState,
     ApprovalStatus,
@@ -139,25 +140,36 @@ class ActionGateway:
         policy: PolicyEvaluator,
         secrets: SecretValues | None = None,
         approvals: ApprovalManager | None = None,
+        commands: Commands | None = None,
     ) -> None:
         self._store = store
         self._registry = registry
         self._policy = policy
         self._secrets = secrets if secrets is not None else SecretValues()
         self._approvals = approvals if approvals is not None else ApprovalManager(store)
+        self._commands = commands if commands is not None else Commands(store, self._approvals)
 
     async def call(
         self, run_id: str, action: str, arguments: Mapping[str, object], *, agent: Principal
     ) -> GatewayResult:
         """Request `action` with `arguments` on behalf of the agent running `run_id`."""
+        self._apply_commands(run_id)  # ADR-01: e.g. a cancel from the CLI counts from now
         outcome = self._authorize(run_id, action, arguments, agent=agent)
         if isinstance(outcome, GatewayResult):
             return outcome
         if isinstance(outcome, _Waiting):
             result = await self._wait(outcome)
-            return result.model_copy(update={"approval_id": outcome.approval_id})
-        run, execution, registered, validated = outcome
-        return await self._execute(run, execution, registered, dict(validated))
+            result = result.model_copy(update={"approval_id": outcome.approval_id})
+        else:
+            run, execution, registered, validated = outcome
+            result = await self._execute(run, execution, registered, dict(validated))
+        self._apply_commands(run_id)
+        return result
+
+    def _apply_commands(self, run_id: str) -> None:
+        """Apply this run's pending command records (H-18). The gateway is authoritative:
+        a decision it can't verify is rejected, not left pending."""
+        self._commands.apply_pending(run_id, authoritative=True)
 
     # --- steps 1-6: everything before the external call, in one short transaction -------------
 
@@ -332,10 +344,14 @@ class ActionGateway:
         """Poll until the approval is decided or expires, then finish the call."""
         try:
             while True:
+                self._apply_commands(waiting.run_id)
                 approval = self._approvals.get(waiting.approval_id)
                 assert approval is not None  # approvals are never deleted  # noqa: S101
                 if approval.status is not ApprovalStatus.PENDING:
                     break
+                ended = self._run_ended(waiting)
+                if ended is not None:
+                    return ended
                 if not self._approvals.expire(waiting.approval_id):
                     await asyncio.sleep(self.approval_poll_seconds)
         except asyncio.CancelledError:
@@ -398,6 +414,22 @@ class ActionGateway:
                               action_execution_id=execution.id)  # fmt: skip
                 return cancel(run, FailureCategory.BUDGET, breach.reason)
             return run, execution
+
+    def _run_ended(self, waiting: _Waiting) -> GatewayResult | None:
+        """If the run was ended elsewhere (e.g. cancelled from the CLI) while the call
+        waited, withdraw the request and refuse the call."""
+        with self._store.read() as tx:
+            run = tx.runs.get(id=waiting.run_id)
+        assert run is not None  # noqa: S101
+        if run.state is RunState.WAITING_APPROVAL:
+            return None
+        self._withdraw(waiting)
+        return GatewayResult(
+            status=GatewayStatus.DENIED,
+            action=waiting.registered.name,
+            action_execution_id=waiting.execution_id,
+            error=GatewayError(category=FailureCategory.POLICY, message=f"run is {run.state}"),
+        )
 
     def _withdraw(self, waiting: _Waiting) -> None:
         """The waiting call was cancelled: withdraw the request and resume the run, so the

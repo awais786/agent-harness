@@ -2,6 +2,8 @@
 
 56 issues across 9 milestones. Part 1 = Python harness, Part 2 = React dashboard.
 
+> **Note (2026-12-10):** PR #84 simplified the design after these tickets were written: approvals are unsigned (approvers listed by name, applied by the agent's process; ADR-06), there is no per-action retry policy (ADR-08), and no `reconcile` command in v0.1 (ADR-01). Where a ticket below says otherwise, the ADRs and spec win.
+
 ## M0 - Architecture decisions
 _ADRs that fix schemas and contracts before core code lands._
 

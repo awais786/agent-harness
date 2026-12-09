@@ -1,6 +1,6 @@
 # Agent Harness — Part 1: Python Harness Specification
 
-**Version:** 0.1 (revised)
+**Version:** 0.1 (revised 2026-12-10: built status marked; simplified approvals and retries)
 **Status:** Implementation specification
 **License:** MIT · **Language:** Python 3.12+ · **Package manager:** uv · **Storage:** SQLite
 
@@ -76,16 +76,16 @@ Agents call tools, APIs and business operations. Teams repeatedly hand-build the
 
 ```text
 agentic_harness_core/
-├── core/         # gateway, policies, approvals, idempotency, budgets,
+├── core/         # gateway, policies, approvals, idempotency, budgets,        built
 │                 # verification, recovery, events, storage, config
 │                 # MUST NOT import LLM, framework or web packages
 ├── connectors/
-│   ├── tool_schema/   # export actions as Anthropic/OpenAI tools + dispatcher
-│   ├── mcp/           # MCP server exposing registered actions
-│   ├── claude_sdk/    # Claude Agent SDK connector       [extra: claude]
-│   └── claude_code/   # hook configs + MCP for business actions
-├── server/       # FastAPI Management API + SSE         [extra: server]
-└── cli/          # Typer CLI
+│   ├── tool_schema.py # export actions as Anthropic/OpenAI tools + dispatcher  built
+│   ├── mcp/           # MCP server exposing registered actions                 planned
+│   ├── claude_sdk/    # Claude Agent SDK connector       [extra: claude]       planned
+│   └── claude_code/   # hook configs + MCP for business actions                planned
+├── server/       # FastAPI Management API + SSE         [extra: server]       planned (v0.2)
+└── cli/          # Typer CLI                                                   built
 ```
 
 ### 6.2 Processes
@@ -93,7 +93,7 @@ agentic_harness_core/
 | Process | Role | Writes to SQLite |
 |---|---|---|
 | Agent application + core | Executes actions, records evidence | Runs, actions, events |
-| CLI | Inspect, approve, reject | Commands, approval decisions |
+| CLI | Inspect, approve, reject, cancel | Commands (the agent applies decisions) |
 | Management API | Serves dashboard, accepts commands | Commands, approval decisions |
 
 Rule (ADR-01): the CLI and API never call into the agent process. They write **command records**; the gateway consumes them at its boundaries.
@@ -115,7 +115,7 @@ Rule (ADR-01): the CLI and API never call into the agent process. They write **c
 
 The Action Gateway is the enforcement boundary. A decorator is not a security boundary: the agent must receive only gateway-controlled interfaces (MCP tools or dispatched tool calls), never the underlying functions.
 
-The agent must not be able to modify policies, forge approvals, or approve its own actions. In v0.1 this assumes the agent has no shell or file access to the harness data directory and approval credentials (ADR-06). This limit is documented, not hidden.
+The agent must not be able to modify policies, forge approvals, or approve its own actions. In v0.1 this assumes the agent runs as a different OS user (or in a container) from the approvers, with no read or write access to the harness config or data directory: the database holds plain sensitive arguments (ADR-05, ADR-06). This limit is documented, not hidden.
 
 ## 7. Functional requirements
 
@@ -174,12 +174,13 @@ An approval request includes approval ID, run ID, action execution ID, action na
 - **Binding:** hash of canonical arguments + action version + policy version. Any change invalidates the approval.
 - **Single use:** decision applied by atomic compare-and-set; safe when the CLI and API race.
 - The agent principal can never decide.
+- Approvers are listed by name in config (`approvers: [alice]`); the CLI decides as the OS user, and the agent's process applies the decision (ADR-01, ADR-06).
 - Channels: CLI (v0.1), Management API (v0.3).
 
 ### FR-06 Idempotency and duplicate protection
 - Keys are owned by the application or derived by the gateway (run ID + step sequence), **never supplied by the agent** (ADR-08).
 - Write-ahead: `EXECUTING` committed before the external call.
-- Duplicates: return the stored result, reject, or require reconciliation, depending on the existing state.
+- Duplicates: return the stored result, reject, or require reconciliation, depending on the existing state. A same-key repeat never runs again; to retry after a definite failure the application uses a new key (ADR-08).
 - Pass keys to external services when supported (for example broker client order IDs).
 - Never claim exactly-once execution without external idempotency or status lookup.
 
@@ -196,9 +197,9 @@ A timeout after the request was sent is `OUTCOME_UNKNOWN`, never `FAILED`.
 ### FR-09 Recovery and reconciliation
 - No blind retry of uncertain actions.
 - Action-specific reconciliation functions query the external system.
-- Reconciliation results recorded; retry only when the action's safety rules allow.
+- Reconciliation results recorded; after a definite failure the application may retry with a new key.
 - Reconcile action state, never replay the agent conversation.
-- Reconciliation can be requested by command record (CLI/API).
+- Run at startup (`harness.recover()`, then `harness.reconcile_all()`) or per action (`harness.reconcile(id)`). Requests by command record come with the Management API (v0.3).
 
 ### FR-10 Outcome verification
 Synchronous verifiers check the system of record. Records distinguish executed from verified. The agent's text is never proof of business completion.
@@ -220,6 +221,7 @@ action.started  action.completed  action.failed  action.outcome_unknown  action.
 verification.passed  verification.failed
 budget.exceeded
 recovery.required  reconciliation.requested  reconciliation.started  recovery.completed
+                    # reconciliation.requested: reserved for v0.3 reconcile commands
 command.received  command.applied
 ```
 
@@ -251,12 +253,13 @@ agent-harness agents list | inspect <name>
 agent-harness runs list | inspect <run-id>
 agent-harness runs cancel <run-id>            # writes a command record
 agent-harness actions list <run-id>
-agent-harness approvals list | inspect <id> | approve <id> | reject <id>
-agent-harness eval run
-agent-harness serve                           # requires [server] extra
+agent-harness approvals list | inspect <id>
+agent-harness approvals approve <id> | reject <id>   # decides as the OS user
+agent-harness eval run                        # planned
+agent-harness serve                           # planned; requires [server] extra
 ```
 
-The CLI is for local use. Approvals are authenticated per ADR-06.
+The CLI is for local use. Approvers per ADR-06.
 
 ### FR-14 Connectors
 
@@ -264,7 +267,7 @@ Every connector ends in `gateway.call()`.
 
 | Connector | Works with | Enforcement | Release |
 |---|---|---|---|
-| Tool-schema export + dispatcher | Raw API loops (Anthropic, OpenAI, others) | Full, if tool calls go through the dispatcher | v0.1 |
+| Tool-schema export + dispatcher | Raw API loops (Anthropic, OpenAI, others) | Full, if tool calls go through the dispatcher | v0.1 (built) |
 | MCP server | Claude Code, Agent SDK, any MCP client | Full: the agent never holds the functions | v0.1 |
 | Claude Agent SDK | Agent SDK apps | Full for registered actions | v0.1 |
 | Claude Code hooks | Claude Code built-in tools | Partial: block or observe; can't govern subprocess internals | v0.1 |
@@ -292,21 +295,24 @@ FastAPI, optional extra; the core works without it.
 | SensitiveArguments | Plain arguments, access-controlled (ADR-05) |
 | Policy / PolicyDecision | Rules and recorded decisions, versioned |
 | Approval | Request, binding hash, decision, principal |
-| Command | Cancel / approval decision / reconcile request |
+| Command | Cancel / approval decision (reconcile request in v0.3) |
 | ExecutionEvent | Append-only history |
 | Budget | Run limits and consumption |
 | Verification | Evidence of business outcome |
 
 Stable IDs and UTC timestamps on every record. SQLite in WAL mode with a busy timeout (ADR-02); storage interface allows PostgreSQL later.
 
-## 9. Public API (target)
+## 9. Public API
+
+Built today:
 
 ```python
-from agentic_harness_core import Harness, Policy
+from agentic_harness_core import Harness
+from agentic_harness_core.connectors.tool_schema import anthropic_tools, dispatch_anthropic
+from agentic_harness_core.core.models import Policy
 
-harness = Harness.from_config(".harness/config.yaml")
-harness.register_agent(name="demo-agent")
-harness.add_policy(Policy(name="sensitive", approval="required"))
+harness = Harness.from_config("harness.yaml")      # agents, approvers, storage, run limits
+harness.add_policy(Policy(name="sensitive", approval_required=True))
 
 @harness.action(name="get_portfolio")
 async def get_portfolio() -> dict: ...
@@ -314,14 +320,13 @@ async def get_portfolio() -> dict: ...
 @harness.action(name="transfer_money", policy="sensitive")
 async def transfer_money(amount: int) -> dict: ...
 
-# Any runtime: expose actions as MCP tools...
-harness.mcp_server().run()
-
-# ...or dispatch tool calls from a raw model loop
 async with harness.run(agent="demo-agent") as run:
-    tools = harness.tools(format="anthropic")      # or "openai"
-    result = await run.dispatch(tool_use_block)    # -> gateway.call()
+    tools = anthropic_tools(harness)               # or openai_tools / dispatch_openai
+    result = await dispatch_anthropic(run, tool_use_block)   # -> gateway.call()
+    direct = await run.call("transfer_money", {"amount": 5}, idempotency_key="inv-1")
 ```
+
+Planned: `harness.mcp_server().run()` (MCP connector).
 
 ## 10. Technology
 
@@ -374,18 +379,20 @@ Scenario 14 must prove the operation is never resubmitted without reconciliation
 
 ## 14. Acceptance criteria (v0.1)
 
-- [ ] Package installs and imports; core imports no runtime, model or web packages.
-- [ ] Runs start and finish; history survives restart.
-- [ ] Only registered, enabled actions execute, and only through the gateway.
-- [ ] Denied actions never execute; approval-required actions never execute before a valid approval.
-- [ ] Approvals can't be reused, applied to modified arguments, or decided by the agent.
-- [ ] Duplicates handled safely; write-ahead rule holds across a crash.
-- [ ] Uncertain outcomes preserved for reconciliation, never blindly retried.
-- [ ] Budgets enforced on governed actions.
-- [ ] Events queryable by run with per-run sequence numbers and actors.
-- [ ] Secret values never appear in events, logs or CLI output.
+- [x] Package installs and imports; core imports no runtime, model or web packages.
+- [x] Runs start and finish; history survives restart.
+- [x] Only registered, enabled actions execute, and only through the gateway.
+- [x] Denied actions never execute; approval-required actions never execute before a valid approval.
+- [x] Approvals can't be reused, applied to modified arguments, or decided by the agent, given the OS-user separation in §6.4.
+- [x] Duplicates handled safely; write-ahead rule holds across a crash.
+- [x] Uncertain outcomes preserved for reconciliation, never blindly retried.
+- [x] Budgets enforced on governed actions.
+- [x] Events queryable by run with per-run sequence numbers and actors.
+- [x] Secret values never appear in events, logs or CLI output, except the approval inspect view and approve/reject prompt, which show the plain arguments on purpose (ADR-05).
 - [ ] One Claude and one non-Claude agent run end-to-end through the gateway.
 - [ ] All reliability scenarios pass in CI.
+
+Ticked items are covered by the test suite (2026-12-10). Open: the connector examples beyond the tool-schema dispatcher, and the reliability suite as its own CI job (scenario 17 also needs the API).
 
 ## 15. Success metrics
 

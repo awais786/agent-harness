@@ -10,15 +10,13 @@ The point is what the harness does with each request, and the evidence it keeps.
 import asyncio
 import sys
 import tempfile
-from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 from agent_harness import Harness
 from agent_harness.core.actions import Secret
 from agent_harness.core.enums import PolicyOutcome
-from agent_harness.core.models import ActionDefinition, Run
-from agent_harness.core.policy import PolicyVerdict
+from agent_harness.core.models import ArgumentLimit, Policy
 
 # --- the outside world: a pretend bank ----------------------------------------------------
 
@@ -36,32 +34,31 @@ class Bank:
 bank = Bank()
 
 
-# --- the rules (a stand-in for the policy engine, H-09) -----------------------------------
+# --- the rules: declared, deterministic, no AI ---------------------------------------------
 
-
-class BankRules:
-    """Deterministic rules, no AI: deny account deletion; big transfers need a human."""
-
-    def evaluate(
-        self, *, run: Run, action: ActionDefinition, arguments: Mapping[str, object]
-    ) -> PolicyVerdict:
-        if action.name == "delete_account":
-            return PolicyVerdict(
-                PolicyOutcome.DENY, "agents may never delete accounts", "bank_rules"
-            )
-        amount = arguments.get("amount")
-        if isinstance(amount, int) and amount > 10_000:
-            return PolicyVerdict(
-                PolicyOutcome.REQUIRE_APPROVAL, "transfers over 10,000 need a human", "bank_rules"
-            )
-        return PolicyVerdict(PolicyOutcome.ALLOW, "within limits", "bank_rules")
+POLICIES = [
+    Policy(name="read_only", action="get_balance"),
+    # Shared by every action that moves money (attached with `policy=` below).
+    Policy(
+        name="money_movement",
+        description="payments over 10,000 need a human",
+        limits=(
+            ArgumentLimit(argument="amount", min=1, exceeded=PolicyOutcome.DENY),
+            ArgumentLimit(argument="amount", max=10_000),  # above: a human must approve
+        ),
+    ),
+    Policy(name="no_deleting", action="delete_account", deny=True,
+           description="agents may never delete accounts"),
+]  # fmt: skip
 
 
 # --- wiring ----------------------------------------------------------------------------------
 
 
 def build(db_path: Path) -> Harness:
-    harness = Harness.sqlite(db_path, policy=BankRules())
+    harness = Harness.sqlite(db_path)
+    for policy in POLICIES:
+        harness.add_policy(policy)
     harness.register_agent(name="bank-agent", description="Moves money on request")
 
     @harness.action()
@@ -69,13 +66,13 @@ def build(db_path: Path) -> Harness:
         """Current account balance."""
         return {"balance": bank.balance}
 
-    @harness.action(timeout_seconds=2)
+    @harness.action(timeout_seconds=2, policy="money_movement")
     async def transfer_money(amount: int, to_account: str, api_key: Secret) -> dict[str, Any]:
         """Transfer money to another account."""
         bank.transfer(amount, to_account)
         return {"transferred": amount, "to": to_account}
 
-    @harness.action(timeout_seconds=0.5)
+    @harness.action(timeout_seconds=0.5, policy="money_movement")
     async def wire_abroad(amount: int, to_account: str) -> dict[str, Any]:
         """International wire through a slow partner bank."""
         bank.transfer(amount, to_account)  # the money leaves...

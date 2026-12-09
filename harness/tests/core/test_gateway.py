@@ -19,7 +19,7 @@ from agent_harness.core.enums import (
 )
 from agent_harness.core.gateway import GatewayStatus
 from agent_harness.core.harness import HARNESS_ACTOR
-from agent_harness.core.models import ActionDefinition, Run
+from agent_harness.core.models import ActionDefinition, Agent, Run
 from agent_harness.core.policy import ALLOW_ALL, DENY_ALL, PolicyVerdict, StaticPolicy
 from agent_harness.core.runs import transition_run
 
@@ -34,7 +34,7 @@ class SpyPolicy:
         self.outcome = outcome
 
     def evaluate(
-        self, *, run: Run, action: ActionDefinition, arguments: Mapping[str, object]
+        self, *, run: Run, agent: Agent, action: ActionDefinition, arguments: Mapping[str, object]
     ) -> PolicyVerdict:
         self.calls.append((action.name, dict(arguments)))
         return PolicyVerdict(
@@ -44,7 +44,7 @@ class SpyPolicy:
 
 class BrokenPolicy:
     def evaluate(
-        self, *, run: Run, action: ActionDefinition, arguments: Mapping[str, object]
+        self, *, run: Run, agent: Agent, action: ActionDefinition, arguments: Mapping[str, object]
     ) -> PolicyVerdict:
         raise RuntimeError("policy bug")
 

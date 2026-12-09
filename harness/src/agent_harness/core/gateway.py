@@ -39,6 +39,7 @@ from agent_harness.core.events import record_event
 from agent_harness.core.models import (
     HARNESS_ACTOR,
     ActionExecution,
+    Agent,
     JsonObject,
     PolicyDecision,
     Principal,
@@ -178,7 +179,7 @@ class ActionGateway:
                 )  # fmt: skip
                 return _denied(action, "action disabled", execution.id)
 
-            verdict = self._evaluate(run, registered, plain)
+            verdict = self._evaluate(run, tx.agents.get(id=run.agent_id), registered, plain)
             decision = PolicyDecision(
                 action_execution_id=execution.id,
                 policy_name=verdict.policy_name,
@@ -219,10 +220,16 @@ class ActionGateway:
             )  # fmt: skip
             return run, execution, registered, validated
 
-    def _evaluate(self, run: Run, registered: RegisteredAction, plain: JsonObject) -> PolicyVerdict:
+    def _evaluate(
+        self, run: Run, agent: Agent | None, registered: RegisteredAction, plain: JsonObject
+    ) -> PolicyVerdict:
         """Evaluate the policy; any error, or an unusable verdict, becomes a DENY."""
         try:
-            verdict = self._policy.evaluate(run=run, action=registered.definition, arguments=plain)
+            if agent is None:
+                raise LookupError("run's agent not found")
+            verdict = self._policy.evaluate(
+                run=run, agent=agent, action=registered.definition, arguments=plain
+            )
             PolicyDecision(  # validates name, version and reason before we rely on them
                 action_execution_id="check",
                 policy_name=verdict.policy_name,

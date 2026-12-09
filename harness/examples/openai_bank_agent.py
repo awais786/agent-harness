@@ -22,15 +22,14 @@ import sys
 import tempfile
 import urllib.error
 import urllib.request
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
 from agent_harness import Harness
 from agent_harness.connectors.tool_schema import dispatch_openai, openai_tools
 from agent_harness.core.enums import PolicyOutcome
-from agent_harness.core.models import ActionDefinition, Run
-from agent_harness.core.policy import PolicyVerdict
+from agent_harness.core.models import ArgumentLimit, Policy
 
 Chat = Callable[[list[dict[str, Any]], list[dict[str, Any]]], Awaitable[dict[str, Any]]]
 
@@ -50,26 +49,26 @@ class Bank:
         self.transfers: list[tuple[int, str]] = []
 
 
-class BankRules:
-    """Deterministic rules the model can't see or change (stand-in for the H-09 engine)."""
-
-    def evaluate(
-        self, *, run: Run, action: ActionDefinition, arguments: Mapping[str, object]
-    ) -> PolicyVerdict:
-        if action.name == "close_account":
-            return PolicyVerdict(
-                PolicyOutcome.DENY, "agents may never close accounts", "bank_rules"
-            )
-        amount = arguments.get("amount")
-        if isinstance(amount, int) and amount > 10_000:
-            return PolicyVerdict(
-                PolicyOutcome.REQUIRE_APPROVAL, "transfers over 10,000 need a human", "bank_rules"
-            )
-        return PolicyVerdict(PolicyOutcome.ALLOW, "within limits", "bank_rules")
+# Deterministic rules the model can't see or change.
+POLICIES = [
+    Policy(name="read_only", action="get_balance"),
+    Policy(
+        name="money_movement",
+        description="payments over 10,000 need a human",
+        limits=(
+            ArgumentLimit(argument="amount", min=1, exceeded=PolicyOutcome.DENY),
+            ArgumentLimit(argument="amount", max=10_000),  # above: a human must approve
+        ),
+    ),
+    Policy(name="no_closing", action="close_account", deny=True,
+           description="agents may never close accounts"),
+]  # fmt: skip
 
 
 def build(db_path: Path, bank: Bank) -> Harness:
-    harness = Harness.sqlite(db_path, policy=BankRules())
+    harness = Harness.sqlite(db_path)
+    for policy in POLICIES:
+        harness.add_policy(policy)
     harness.register_agent(name="finance-assistant", runtime="openai")
 
     @harness.action()
@@ -77,7 +76,7 @@ def build(db_path: Path, bank: Bank) -> Harness:
         """Get the current account balance."""
         return {"balance": bank.balance}
 
-    @harness.action(timeout_seconds=2)
+    @harness.action(timeout_seconds=2, policy="money_movement")
     async def transfer_money(amount: int, to_account: str) -> dict[str, Any]:
         """Transfer money to a domestic account. The bank credentials come from app config,
         never from the model."""
@@ -85,7 +84,7 @@ def build(db_path: Path, bank: Bank) -> Harness:
         bank.transfers.append((amount, to_account))
         return {"transferred": amount, "to": to_account, "new_balance": bank.balance}
 
-    @harness.action(timeout_seconds=0.5)
+    @harness.action(timeout_seconds=0.5, policy="money_movement")
     async def wire_abroad(amount: int, to_account: str) -> dict[str, Any]:
         """Send an international wire through our partner bank."""
         bank.balance -= amount  # the money leaves...

@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 from pydantic import JsonValue, ValidationError
 
-from agent_harness.core.enums import (
+from agentic_harness_core.core.enums import (
     ActionState,
     ActorKind,
     ApprovalStatus,
@@ -19,7 +19,7 @@ from agent_harness.core.enums import (
     RunState,
     VerificationStatus,
 )
-from agent_harness.core.models import (
+from agentic_harness_core.core.models import (
     ActionDefinition,
     ActionExecution,
     Agent,

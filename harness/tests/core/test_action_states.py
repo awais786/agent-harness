@@ -5,16 +5,16 @@ from pathlib import Path
 
 import pytest
 
-from agent_harness.core.action_states import (
+from agentic_harness_core.core.action_states import (
     ACTION_TRANSITIONS,
     TERMINAL_ACTION_STATES,
     transition_action,
 )
-from agent_harness.core.enums import ActionState, EventType
-from agent_harness.core.errors import InvalidTransitionError, StaleStateError
-from agent_harness.core.events import record_event
-from agent_harness.core.models import ActionExecution, Run
-from agent_harness.core.storage.sqlite import SqliteStore
+from agentic_harness_core.core.enums import ActionState, EventType
+from agentic_harness_core.core.errors import InvalidTransitionError, StaleStateError
+from agentic_harness_core.core.events import record_event
+from agentic_harness_core.core.models import ActionExecution, Run
+from agentic_harness_core.core.storage.sqlite import SqliteStore
 
 from .storage.factories import SYSTEM, build_graph
 

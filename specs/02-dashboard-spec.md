@@ -2,7 +2,7 @@
 
 **Version:** 0.1 (revised)
 **Status:** Implementation specification
-**Frontend:** React + TypeScript · **Backend:** Agent Harness Management API (Part 1, `agent-harness[server]`)
+**Frontend:** React + TypeScript · **Backend:** Agent Harness Management API (Part 1, `agentic-harness-core[server]`)
 **Communication:** REST + Server-Sent Events (SSE)
 
 Related: `specs/01-harness-spec.md`, `docs/decisions/` (ADR-01 to ADR-08).

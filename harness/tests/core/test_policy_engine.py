@@ -8,11 +8,11 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from agent_harness import Harness
-from agent_harness.core.enums import PolicyOutcome
-from agent_harness.core.errors import HarnessError, PolicyConfigurationError
-from agent_harness.core.models import ActionDefinition, Agent, ArgumentLimit, Policy, Run
-from agent_harness.core.policy import ALLOW_ALL, PolicyEngine, PolicyVerdict
+from agentic_harness_core import Harness
+from agentic_harness_core.core.enums import PolicyOutcome
+from agentic_harness_core.core.errors import HarnessError, PolicyConfigurationError
+from agentic_harness_core.core.models import ActionDefinition, Agent, ArgumentLimit, Policy, Run
+from agentic_harness_core.core.policy import ALLOW_ALL, PolicyEngine, PolicyVerdict
 
 ALLOW, DENY, APPROVAL = PolicyOutcome.ALLOW, PolicyOutcome.DENY, PolicyOutcome.REQUIRE_APPROVAL
 
@@ -315,7 +315,7 @@ def test_add_policy_with_a_custom_evaluator_is_refused(tmp_path: Path) -> None:
 def test_unloadable_agent_fails_closed(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
     """If the run's agent can't be loaded (foreign keys make this a damaged database), the
     policy can't be evaluated against it: DENY."""
-    from agent_harness.core.storage import sqlite
+    from agentic_harness_core.core.storage import sqlite
 
     harness.add_policy(Policy(name="t", action="transfer_money"))
     real_get = sqlite._Repository.get

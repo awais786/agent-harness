@@ -4,7 +4,33 @@ An open-source, Python-first execution-control layer for AI agents.
 
 The agent decides *what* it wants to do; the harness decides *whether and how* registered actions may execute. It adds deterministic controls around agent-initiated actions: policy enforcement, human approval bound to exact arguments, budgets, duplicate protection, failure classification, reconciliation of uncertain outcomes, and verification of business results. It works with any agent runtime (Claude Agent SDK, Claude Code, OpenAI-style tool loops, others) through connectors.
 
-**Status:** design phase. Specs and architecture decisions are accepted; implementation starts with the repository scaffolding (H-01).
+**Status:** pre-alpha (`0.1.0.dev0`). Working today: actions, the policy engine, the Action Gateway, the append-only evidence log, and OpenAI/Anthropic tool-call connectors. Not yet: approvals, the MCP connector, the CLI. Not on PyPI yet.
+
+## Install
+
+The package is **`agentic-harness-core`**; you import it as `agentic_harness_core`. Until it is on PyPI, install it from GitHub (Python 3.12+):
+
+```bash
+uv add "agentic-harness-core @ git+https://github.com/awais786/agent-harness#subdirectory=harness"
+# or: pip install "agentic-harness-core @ git+https://github.com/awais786/agent-harness#subdirectory=harness"
+```
+
+```python
+from agentic_harness_core import Harness
+from agentic_harness_core.core.models import Policy
+
+harness = Harness.sqlite("data.db")
+harness.register_agent(name="helper")
+harness.add_policy(Policy(name="greetings", action="say_hello"))  # no policy = denied
+
+@harness.action()
+async def say_hello(name: str) -> dict:
+    """Greet someone."""
+    return {"message": f"Hello {name}"}
+
+async with harness.run(agent="helper") as run:
+    result = await run.call("say_hello", {"name": "team"})   # an agent's tool call lands here
+```
 
 ## Two parts
 

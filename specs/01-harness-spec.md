@@ -22,7 +22,7 @@ The agent decides *what* it wants to do. The harness decides *whether and how* r
 
 | Part | Contents | Talks to |
 |---|---|---|
-| **Part 1: Python harness** (this spec) | Core library, connectors, CLI, optional Management API (`agent-harness[server]`) | Agents, SQLite, dashboard |
+| **Part 1: Python harness** (this spec) | Core library, connectors, CLI, optional Management API (`agentic-harness-core[server]`) | Agents, SQLite, dashboard |
 | **Part 2: Dashboard** | React + TypeScript client | Management API only (HTTP + SSE) |
 
 The Management API belongs to Part 1. The dashboard never reads SQLite or imports Python.
@@ -75,7 +75,7 @@ Agents call tools, APIs and business operations. Teams repeatedly hand-build the
 ### 6.1 Package layout
 
 ```text
-agent_harness/
+agentic_harness_core/
 ├── core/         # gateway, policies, approvals, idempotency, budgets,
 │                 # verification, recovery, events, storage, config
 │                 # MUST NOT import LLM, framework or web packages
@@ -276,7 +276,7 @@ Rules:
 - Business actions always go through the gateway (MCP or dispatcher). Hooks are an extra guard, never the enforcement path for sensitive actions.
 - v0.1 ships two working examples: one Claude runtime and one non-Claude runtime.
 
-### FR-15 Management API (`agent-harness[server]`)
+### FR-15 Management API (`agentic-harness-core[server]`)
 
 FastAPI, optional extra; the core works without it.
 
@@ -305,7 +305,7 @@ Stable IDs and UTC timestamps on every record. SQLite in WAL mode with a busy ti
 ## 9. Public API (target)
 
 ```python
-from agent_harness import Harness, Policy
+from agentic_harness_core import Harness, Policy
 
 harness = Harness.from_config(".harness/config.yaml")
 harness.register_agent(name="demo-agent")

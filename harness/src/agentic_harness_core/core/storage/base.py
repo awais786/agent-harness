@@ -19,8 +19,8 @@ from typing import Protocol, TypeVar
 
 from pydantic import BaseModel
 
-from agent_harness.core.enums import EventType
-from agent_harness.core.models import (
+from agentic_harness_core.core.enums import EventType
+from agentic_harness_core.core.models import (
     ActionDefinition,
     ActionExecution,
     Agent,

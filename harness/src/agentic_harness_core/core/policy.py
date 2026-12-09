@@ -24,9 +24,9 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Protocol
 
-from agent_harness.core.enums import PolicyOutcome
-from agent_harness.core.errors import PolicyConfigurationError
-from agent_harness.core.models import ActionDefinition, Agent, ArgumentLimit, Policy, Run
+from agentic_harness_core.core.enums import PolicyOutcome
+from agentic_harness_core.core.errors import PolicyConfigurationError
+from agentic_harness_core.core.models import ActionDefinition, Agent, ArgumentLimit, Policy, Run
 
 __all__ = [
     "ALLOW_ALL",

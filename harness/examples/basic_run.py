@@ -8,7 +8,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from agent_harness import Harness
+from agentic_harness_core import Harness
 
 
 async def main(db_path: Path) -> None:

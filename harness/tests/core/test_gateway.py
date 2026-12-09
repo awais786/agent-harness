@@ -8,20 +8,20 @@ from typing import Any
 
 import pytest
 
-from agent_harness import Harness, RunContext
-from agent_harness.core.actions import Secret
-from agent_harness.core.enums import (
+from agentic_harness_core import Harness, RunContext
+from agentic_harness_core.core.actions import Secret
+from agentic_harness_core.core.enums import (
     ActionState,
     EventType,
     FailureCategory,
     PolicyOutcome,
     RunState,
 )
-from agent_harness.core.gateway import GatewayStatus
-from agent_harness.core.harness import HARNESS_ACTOR
-from agent_harness.core.models import ActionDefinition, Agent, Run
-from agent_harness.core.policy import ALLOW_ALL, DENY_ALL, PolicyVerdict, StaticPolicy
-from agent_harness.core.runs import transition_run
+from agentic_harness_core.core.gateway import GatewayStatus
+from agentic_harness_core.core.harness import HARNESS_ACTOR
+from agentic_harness_core.core.models import ActionDefinition, Agent, Run
+from agentic_harness_core.core.policy import ALLOW_ALL, DENY_ALL, PolicyVerdict, StaticPolicy
+from agentic_harness_core.core.runs import transition_run
 
 E = EventType
 

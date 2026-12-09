@@ -1,6 +1,6 @@
 """Persistence for the harness (ADR-02). The interface is in `base`; SQLite is in `sqlite`."""
 
-from agent_harness.core.storage.base import (
+from agentic_harness_core.core.storage.base import (
     AppendOnlyRepository,
     EventRepository,
     ReadRepository,
@@ -8,7 +8,11 @@ from agent_harness.core.storage.base import (
     Store,
     Transaction,
 )
-from agent_harness.core.storage.errors import IntegrityError, SchemaVersionError, StorageError
+from agentic_harness_core.core.storage.errors import (
+    IntegrityError,
+    SchemaVersionError,
+    StorageError,
+)
 
 __all__ = [
     "AppendOnlyRepository",

@@ -8,16 +8,16 @@ from typing import Any
 
 import pytest
 
-from agent_harness import Harness
-from agent_harness.connectors.tool_schema import (
+from agentic_harness_core import Harness
+from agentic_harness_core.connectors.tool_schema import (
     anthropic_tools,
     dispatch_anthropic,
     dispatch_openai,
     openai_tools,
 )
-from agent_harness.core.actions import Secret
-from agent_harness.core.enums import ActionState, PolicyOutcome
-from agent_harness.core.policy import StaticPolicy
+from agentic_harness_core.core.actions import Secret
+from agentic_harness_core.core.enums import ActionState, PolicyOutcome
+from agentic_harness_core.core.policy import StaticPolicy
 
 
 @pytest.fixture

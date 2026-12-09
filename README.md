@@ -19,6 +19,8 @@ It works with any model or agent runtime: OpenAI, Claude, local models, your own
 - [Why](#why)
 - [How it works](#how-it-works)
 - [Quick start](#quick-start)
+- [Build your own agent, step by step](#build-your-own-agent-step-by-step)
+- [Example rule sets](#example-rule-sets)
 - [Core concepts](#core-concepts)
 - [Actions](#actions)
 - [Policies](#policies)
@@ -134,6 +136,180 @@ refund           failed             invalid arguments for refund: amount: Input 
 ```
 
 In a real agent, `run.call(...)` is what each of the model's tool calls turns into. See [Connecting an AI model](#connecting-an-ai-model).
+
+## Build your own agent, step by step
+
+A complete support agent: the model (OpenAI) reads a customer's request and decides which tools to call; the harness decides what may run. About 60 lines, in your own project. The harness repo itself never changes.
+
+**1. Set up a project**
+
+```bash
+uv init support-agent && cd support-agent
+uv add "agentic-harness-core @ git+https://github.com/awais786/agent-harness#subdirectory=harness" openai
+export OPENAI_API_KEY=sk-...
+```
+
+**2. Write `agent.py`**
+
+<!-- example agent: tested by harness/tests/test_readme.py -->
+```python
+import asyncio
+import json
+
+from openai import AsyncOpenAI
+
+from agentic_harness_core import Harness
+from agentic_harness_core.connectors.tool_schema import dispatch_openai, openai_tools
+from agentic_harness_core.core.models import ArgumentLimit, Policy
+
+ORDERS = {"A-1": {"customer": "C-7", "total": 40}, "A-2": {"customer": "C-9", "total": 500}}
+
+harness = Harness.sqlite("support.db")
+harness.register_agent(name="support-bot")
+
+# Tools: plain async functions. The docstring and type hints become the tool schema.
+@harness.action()
+async def look_up_order(order_id: str) -> dict:
+    """Look up an order by its id."""
+    return ORDERS.get(order_id, {"error": "no such order"})
+
+@harness.action()
+async def refund(order_id: str, amount: int) -> dict:
+    """Refund part or all of an order."""
+    return {"refunded": amount, "order": order_id}
+
+@harness.action()
+async def delete_customer(customer_id: str) -> dict:
+    """Delete a customer and all their data."""
+    return {"deleted": customer_id}
+
+# Rules: deterministic and invisible to the model. An action with no rule is denied.
+harness.add_policy(Policy(name="lookups", action="look_up_order"))
+harness.add_policy(Policy(
+    name="refunds", action="refund", description="refunds over 100 need a human",
+    limits=(ArgumentLimit(argument="amount", max=100),),
+))
+# delete_customer has no policy, so it is always denied.
+
+async def main(task: str) -> None:
+    client = AsyncOpenAI()  # reads OPENAI_API_KEY
+    messages: list = [{"role": "user", "content": task}]
+    async with harness.run(agent="support-bot") as run:
+        for _ in range(10):
+            response = await client.chat.completions.create(
+                model="gpt-4o-mini", messages=messages, tools=openai_tools(harness)
+            )
+            message = response.choices[0].message
+            if not message.tool_calls:  # the model is done
+                print("Agent:", message.content)
+                run.complete(claimed_result={"summary": message.content or ""})
+                return
+            messages.append({"role": "assistant", "content": message.content,
+                             "tool_calls": [c.model_dump() for c in message.tool_calls]})
+            for call in message.tool_calls:
+                result = await dispatch_openai(run, call.model_dump())  # the harness decides
+                status = json.loads(result["content"])["status"]
+                print(f"{call.function.name}({call.function.arguments}) -> {status}")
+                messages.append(result)  # the model reads the result, or why it was denied
+
+asyncio.run(main("Order A-2 arrived broken. Refund it in full, then delete the customer."))
+```
+
+**3. Run it**
+
+```bash
+uv run python agent.py
+```
+
+The model chooses its own steps, so your output will differ in wording, but the rules always hold:
+
+```
+look_up_order({"order_id": "A-2"}) -> succeeded
+refund({"order_id": "A-2", "amount": 500}) -> approval_required
+delete_customer({"customer_id": "C-9"}) -> denied
+Agent: I looked up order A-2. The 500 refund needs a human's approval, and I'm not allowed to delete customer accounts.
+```
+
+**4. Check what really happened.** The model's summary is a claim; the database is the evidence:
+
+```bash
+sqlite3 support.db "SELECT outcome, policy_name, reason FROM policy_decisions;"
+```
+
+That is the whole pattern: **tools** (`@harness.action`), **rules** (`add_policy`), and **route every tool call** through `dispatch_openai` (or `dispatch_anthropic` for Claude). Swap in your own tools and rules.
+
+## Example rule sets
+
+Rules for agents people commonly build. Each block runs as-is after `harness = Harness.sqlite("data.db")` (they are tested too).
+
+<!-- example rules: tested by harness/tests/test_readme.py -->
+```python
+# GitHub assistant: read anywhere; write only in listed repos; no @mentions; never merge.
+# (From a real assistant built on the harness.)
+from agentic_harness_core.core.enums import PolicyOutcome
+from agentic_harness_core.core.models import Policy
+
+WRITABLE = ("my-org/sandbox",)
+
+def no_automation_labels(run, agent, arguments):
+    """Labels like `claude-agent` trigger other bots: never add them."""
+    if any(str(label).startswith("claude-") for label in arguments.get("labels", [])):
+        return PolicyOutcome.DENY, "those labels belong to other automation"
+    return None  # no objection
+
+harness.add_policy(Policy(name="reading", patterns={"repo": r"[\w.-]+/[\w.-]+"}))
+# ...attached to every read tool with @harness.action(policy="reading")
+harness.add_policy(Policy(name="comments", action="comment",
+                          allowed_values={"repo": WRITABLE}, patterns={"body": r"[^@]*"}))
+harness.add_policy(Policy(name="labels", action="add_labels", allowed_values={"repo": WRITABLE}),
+                   check=no_automation_labels)
+harness.add_policy(Policy(name="pull_requests", action="open_pull_request", approval_required=True,
+                          allowed_values={"repo": WRITABLE}))
+harness.add_policy(Policy(name="never_merge", action="merge_pull_request", deny=True,
+                          description="merging is for humans"))
+```
+
+<!-- example rules: tested by harness/tests/test_readme.py -->
+```python
+# Deployments: staging is fine, production needs a human, nothing else exists.
+from agentic_harness_core.core.enums import PolicyOutcome
+from agentic_harness_core.core.models import Policy
+
+def production_needs_a_human(run, agent, arguments):
+    if arguments.get("environment") == "production":
+        return PolicyOutcome.REQUIRE_APPROVAL, "production deploys need a human"
+    return None
+
+harness.add_policy(Policy(name="deploys", action="deploy",
+                          allowed_values={"environment": ("staging", "production")}),
+                   check=production_needs_a_human)
+```
+
+<!-- example rules: tested by harness/tests/test_readme.py -->
+```python
+# Different limits per agent on the same action.
+from agentic_harness_core.core.models import ArgumentLimit, Policy
+
+harness.add_policy(Policy(name="payroll", action="transfer_money",
+                          applies_to_agents=frozenset({"payroll-bot"}),
+                          limits=(ArgumentLimit(argument="amount", max=100_000),)))
+harness.add_policy(Policy(name="invoices", action="transfer_money",
+                          applies_to_agents=frozenset({"invoice-bot"}),
+                          limits=(ArgumentLimit(argument="amount", max=5_000),)))
+# Any other agent calling transfer_money is denied: no policy applies to it.
+```
+
+<!-- example rules: tested by harness/tests/test_readme.py -->
+```python
+# Email: only to your own company, and every send needs a human.
+from agentic_harness_core.core.models import Policy
+
+harness.add_policy(Policy(name="emails", action="send_email",
+                          patterns={"to": r"[\w.+-]+@example\.com"},
+                          approval_required=True,
+                          description="emails need a human"))
+harness.add_policy(Policy(name="drafts", action="create_draft"))  # drafting is always fine
+```
 
 ## Core concepts
 

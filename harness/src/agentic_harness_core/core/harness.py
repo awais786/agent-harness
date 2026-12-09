@@ -13,6 +13,7 @@ Only the exception's type is recorded: its message could contain secrets.
 """
 
 import asyncio
+import logging
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -37,6 +38,12 @@ from agentic_harness_core.core.models import (
     Run,
 )
 from agentic_harness_core.core.policy import PolicyCheck, PolicyEngine, PolicyEvaluator
+from agentic_harness_core.core.redaction import (
+    SecretFilter,
+    SecretValues,
+    scrub_object,
+    scrub_text,
+)
 from agentic_harness_core.core.runs import TERMINAL_RUN_STATES, transition_run
 from agentic_harness_core.core.storage import Store
 
@@ -52,7 +59,11 @@ class Harness:
         self.store = store
         self.actions = ActionRegistry(store)
         self.policy: PolicyEvaluator = policy or PolicyEngine()
-        self.gateway = ActionGateway(store, self.actions, self.policy)
+        self.secrets = SecretValues()
+        """Secret argument values seen by this harness: scrubbed from results, reasons, claims
+        and (with `redact_logs`) log records."""
+        self.log_filter = SecretFilter(self.secrets)
+        self.gateway = ActionGateway(store, self.actions, self.policy, self.secrets)
 
     @classmethod
     def sqlite(cls, path: str | Path, *, policy: PolicyEvaluator | None = None) -> Self:
@@ -63,6 +74,13 @@ class Harness:
 
     def close(self) -> None:
         self.store.close()
+
+    def redact_logs(self, *handlers: logging.Handler) -> None:
+        """Hide secret values in log output: add this harness's filter to `handlers`, or to
+        every handler on the root logger if none are given. Call it after logging is set up;
+        adding it twice is harmless."""
+        for handler in handlers or tuple(logging.getLogger().handlers):
+            handler.addFilter(self.log_filter)
 
     # --- policies ------------------------------------------------------------------
 
@@ -251,6 +269,11 @@ class RunContext:
         claimed_result: JsonObject | None = None,
         failure_reason: str | None = None,
     ) -> None:
+        secrets = self._harness.secrets
+        if claimed_result is not None:
+            claimed_result = scrub_object(claimed_result, secrets)
+        if failure_reason is not None:
+            failure_reason = scrub_text(failure_reason, secrets)
         with self._harness.store.transaction() as tx:
             self._run = transition_run(
                 tx,

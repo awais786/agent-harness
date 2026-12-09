@@ -21,6 +21,7 @@ import asyncio
 import hashlib
 import re
 from collections.abc import Mapping
+from dataclasses import replace
 from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict, JsonValue, TypeAdapter, ValidationError
@@ -47,6 +48,7 @@ from agentic_harness_core.core.models import (
     SensitiveArguments,
 )
 from agentic_harness_core.core.policy import PolicyEvaluator, PolicyVerdict
+from agentic_harness_core.core.redaction import SecretValues, scrub_object, scrub_text
 from agentic_harness_core.core.storage import Store, Transaction
 
 __all__ = ["ActionGateway", "GatewayError", "GatewayResult", "GatewayStatus", "idempotency_key"]
@@ -96,10 +98,17 @@ def _safe_name(name: str) -> str:
 
 
 class ActionGateway:
-    def __init__(self, store: Store, registry: ActionRegistry, policy: PolicyEvaluator) -> None:
+    def __init__(
+        self,
+        store: Store,
+        registry: ActionRegistry,
+        policy: PolicyEvaluator,
+        secrets: SecretValues | None = None,
+    ) -> None:
         self._store = store
         self._registry = registry
         self._policy = policy
+        self._secrets = secrets if secrets is not None else SecretValues()
 
     async def call(
         self, run_id: str, action: str, arguments: Mapping[str, object], *, agent: Principal
@@ -167,6 +176,8 @@ class ActionGateway:
                 payload={"action": definition.name, "arguments": execution.redacted_arguments},
             )
             plain = validated.model_dump(mode="json")
+            for name in definition.secret_fields:  # known from now on, so it can be scrubbed
+                self._secrets.add(plain[name])
             tx.sensitive_arguments.insert(
                 SensitiveArguments(action_execution_id=execution.id, arguments=plain)
             )
@@ -180,6 +191,7 @@ class ActionGateway:
                 return _denied(action, "action disabled", execution.id)
 
             verdict = self._evaluate(run, tx.agents.get(id=run.agent_id), registered, plain)
+            verdict = replace(verdict, reason=scrub_text(verdict.reason, self._secrets))
             decision = PolicyDecision(
                 action_execution_id=execution.id,
                 policy_name=verdict.policy_name,
@@ -306,7 +318,7 @@ class ActionGateway:
             )  # fmt: skip
 
         try:
-            result = _JSON_OBJECT.validate_python(raw)
+            result = scrub_object(_JSON_OBJECT.validate_python(raw), self._secrets)
         except ValidationError:
             return self._finish(
                 run, execution, ActionState.FAILED, FailureCategory.ACTION_FAILURE,

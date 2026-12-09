@@ -20,6 +20,16 @@ The agent decides *what* it wants to do; the harness decides *whether and how* r
 - **Contributor and agent rules:** [CLAUDE.md](CLAUDE.md)
 - **Contributing:** [CONTRIBUTING.md](CONTRIBUTING.md) · **Security:** [SECURITY.md](SECURITY.md)
 
+## See it work
+
+```bash
+cd harness
+uv sync
+uv run python examples/bank_agent_demo.py
+```
+
+A scripted agent tries seven things against a pretend bank: normal transfers, one over the approval limit, a forbidden action, bad input, an unknown action, and a wire that times out after the money left. The output shows what the harness allowed, blocked or flagged, compared with what the agent claims.
+
 ## Development
 
 ```bash

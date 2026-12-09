@@ -160,10 +160,8 @@ class Budget(_Model):
     max_duration_seconds: NonNegativeFloat | None = None
     max_action_calls: NonNegativeInt | None = None
     max_executions: NonNegativeInt | None = None
-    max_retries: NonNegativeInt | None = None
     action_calls: NonNegativeInt = 0
     executions: NonNegativeInt = 0
-    retries: NonNegativeInt = 0
 
 
 # --- actions -------------------------------------------------------------------
@@ -185,10 +183,6 @@ class ActionDefinition(_Model):
     timeout_seconds: Annotated[float, Field(gt=0)] | None = None
     enabled: bool = True
     policy: Name | None = None
-    idempotency: Literal["derived", "required"] = "derived"
-    max_retries: NonNegativeInt = 0
-    """Repeats with the same application key allowed after a *definite* failure (H-16)."""
-    """`required`: every call must carry an application-supplied idempotency key (ADR-08)."""
 
     @model_validator(mode="after")
     def _secret_fields_exist(self) -> Self:
@@ -322,8 +316,7 @@ class Approval(_Model):
     """A request for a human decision on one action execution (FR-05, ADR-05, ADR-06).
 
     `binding_hash` is the SHA-256 (lowercase hex) of the plain canonical arguments, action
-    version and policy version: any change to them invalidates the approval. `signature` is
-    the approver's Ed25519 signature over the decision (ADR-06), verified by the gateway.
+    version and policy version: any change to them invalidates the approval.
 
     Local invariants enforced here: an agent never decides; APPROVED/REJECTED carry a decider
     and decision time; PENDING/EXPIRED carry neither; expiry is after the request.
@@ -341,7 +334,6 @@ class Approval(_Model):
     expires_at: UtcDatetime
     decided_by: Principal | None = None
     decided_at: UtcDatetime | None = None
-    signature: str | None = None
 
     @model_validator(mode="after")
     def _check_invariants(self) -> Self:
@@ -377,7 +369,6 @@ class Command(_Model):
     created_at: UtcDatetime = Field(default_factory=utc_now)
     applied_at: UtcDatetime | None = None
     rejection_reason: str | None = None
-    signature: str | None = None
 
     @model_validator(mode="after")
     def _agent_cannot_decide(self) -> Self:

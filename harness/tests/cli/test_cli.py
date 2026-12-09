@@ -1,13 +1,14 @@
 """The `agent-harness` CLI (H-19, spec FR-13, ADR-06).
 
-Every command has a test. Approvals are signed with the approver's private key, which lives
-outside the harness data directory; the CLI applies them through `Commands.decide`, the same
-compare-and-set path as every other decision.
+Every command has a test. The approver is the OS user running the CLI. The CLI writes the
+decision as a command record; the agent's process applies it through `Commands.decide`, the
+same checks and compare-and-set as every other decision, against its own approver list.
 """
 
 import asyncio
-import os
-import stat
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -16,7 +17,6 @@ from typer.testing import CliRunner
 from agentic_harness_core import Harness
 from agentic_harness_core.cli import app
 from agentic_harness_core.core.actions import Secret
-from agentic_harness_core.core.approvals import new_private_key, public_key_text
 from agentic_harness_core.core.enums import ApprovalStatus, CommandStatus, RunState
 from agentic_harness_core.core.models import ArgumentLimit, Policy
 
@@ -25,13 +25,11 @@ runner = CliRunner()
 
 @pytest.fixture
 def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """A project folder with a key folder outside it; the CLI runs from the project."""
-    keys = tmp_path / "keys"
+    """A project folder; the CLI runs from it, as alice."""
     folder = tmp_path / "project"
     folder.mkdir()
-    monkeypatch.setenv("AGENT_HARNESS_KEY_DIR", str(keys))
     monkeypatch.delenv("AGENT_HARNESS_CONFIG", raising=False)
-    monkeypatch.setenv("AGENT_HARNESS_PRINCIPAL", "alice")
+    monkeypatch.setattr("getpass.getuser", lambda: "alice")
     monkeypatch.chdir(folder)
     return folder
 
@@ -41,18 +39,10 @@ def cli(*args: str) -> tuple[int, str]:
     return result.exit_code, result.output
 
 
-def configure(project: Path, *, approver_key: str | None = None) -> Path:
-    """Write harness.yaml, with alice's public key from `keys init` unless given."""
-    if approver_key is None:
-        code, out = cli("keys", "init")
-        assert code == 0, out
-        approver_key = out.split('public_key: "')[1].split('"')[0]
+def configure(project: Path) -> Path:
+    """Write harness.yaml with alice as the approver."""
     path = project / "harness.yaml"
-    path.write_text(
-        "project: { name: demo }\n"
-        "agents:\n  - { name: payer }\n"
-        f'approvers:\n  - {{ principal_id: alice, public_key: "{approver_key}" }}\n'
-    )
+    path.write_text("project: { name: demo }\nagents:\n  - { name: payer }\napprovers: [alice]\n")
     return path
 
 
@@ -76,6 +66,27 @@ def agent(config: Path) -> tuple[Harness, list[int]]:
     return harness, sent
 
 
+@contextmanager
+def agent_process(config: Path) -> Iterator[None]:
+    """The waiting agent's gateway in another thread: applies pending commands."""
+    stop = threading.Event()
+
+    def loop() -> None:
+        harness = Harness.from_config(config)
+        while not stop.is_set():
+            harness.commands.apply_pending()
+            stop.wait(0.01)
+        harness.close()
+
+    thread = threading.Thread(target=loop)
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        thread.join()
+
+
 def request_approval(harness: Harness) -> tuple[str, str]:
     """A run that asked to send 500: returns (run id, approval id)."""
 
@@ -88,7 +99,7 @@ def request_approval(harness: Harness) -> tuple[str, str]:
     return asyncio.run(main())
 
 
-# --- init, config, keys ---------------------------------------------------------------------
+# --- init, config ---------------------------------------------------------------------
 
 
 def test_init_writes_a_valid_config_and_never_overwrites(project: Path) -> None:
@@ -116,28 +127,6 @@ def test_config_option_and_missing_file(project: Path) -> None:
     (project / "other.yaml").write_text("project: { name: other }\n")
     code, out = cli("--config", "other.yaml", "config", "validate")
     assert code == 0 and "other" in out
-
-
-def test_keys_init_creates_a_private_key_only_its_owner_can_read(project: Path) -> None:
-    code, out = cli("keys", "init")
-    assert code == 0, out
-    key = Path(os.environ["AGENT_HARNESS_KEY_DIR"]) / "alice.key"
-    assert stat.S_IMODE(key.stat().st_mode) == 0o600
-    assert stat.S_IMODE(key.parent.stat().st_mode) == 0o700
-    assert 'principal_id: alice, public_key: "ed25519:' in out
-    assert key.read_text().strip() not in out  # the private key is never printed
-    code, out = cli("keys", "init")
-    assert code == 1 and "already exists" in out
-
-
-def test_keys_init_refuses_a_key_folder_inside_the_data_folder(
-    project: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    (project / "harness.yaml").write_text("project: { name: x }\n")
-    monkeypatch.setenv("AGENT_HARNESS_KEY_DIR", str(project / ".harness" / "keys"))
-    code, out = cli("keys", "init", "--principal", "bob")
-    assert code == 1
-    assert "outside the harness data folder" in out
 
 
 # --- agents, runs, actions ------------------------------------------------------------------
@@ -216,10 +205,12 @@ def test_approvals_list_and_inspect(project: Path) -> None:
 
 
 def test_approve_applies_the_decision(project: Path) -> None:
-    harness, _ = agent(configure(project))
+    config = configure(project)
+    harness, _ = agent(config)
     _, approval_id = request_approval(harness)
 
-    code, out = cli("approvals", "approve", approval_id[:8], "--yes")
+    with agent_process(config):
+        code, out = cli("approvals", "approve", approval_id[:8], "--yes")
     assert code == 0, out
     assert "approved by alice" in out
     approval = harness.approvals.get(approval_id)
@@ -235,9 +226,11 @@ def test_approve_applies_the_decision(project: Path) -> None:
 
 
 def test_reject(project: Path) -> None:
-    harness, _ = agent(configure(project))
+    config = configure(project)
+    harness, _ = agent(config)
     _, approval_id = request_approval(harness)
-    code, out = cli("approvals", "reject", approval_id, "--yes")
+    with agent_process(config):
+        code, out = cli("approvals", "reject", approval_id, "--yes")
     assert code == 0 and "rejected by alice" in out
     approval = harness.approvals.get(approval_id)
     assert approval is not None and approval.status is ApprovalStatus.REJECTED
@@ -254,73 +247,38 @@ def test_approve_asks_for_confirmation(project: Path) -> None:
     assert "transfer" in result.output and "s3cret" in result.output
     pending = harness.approvals.get(approval_id)
     assert pending is not None and pending.status is ApprovalStatus.PENDING
-    result = runner.invoke(app, ["approvals", "approve", approval_id], input="y\n")
+    with agent_process(project / "harness.yaml"):
+        result = runner.invoke(app, ["approvals", "approve", approval_id], input="y\n")
     assert result.exit_code == 0 and "approved by alice" in result.output
     harness.close()
 
 
-def test_an_agent_without_the_private_key_cannot_approve(
+def test_someone_who_is_not_an_approver_is_refused_by_the_agent(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    harness, _ = agent(configure(project))
+    config = configure(project)
+    harness, sent = agent(config)
     _, approval_id = request_approval(harness)
-    monkeypatch.setenv("AGENT_HARNESS_KEY_DIR", str(project.parent / "empty"))
-    code, out = cli("approvals", "approve", approval_id, "--yes")
-    assert code == 1 and "no private key for alice" in out
+    monkeypatch.setattr("getpass.getuser", lambda: "mallory")
+    with agent_process(config):
+        code, out = cli("approvals", "approve", approval_id, "--yes")
+    assert code == 1 and "mallory is not a registered approver" in out
     pending = harness.approvals.get(approval_id)
     assert pending is not None and pending.status is ApprovalStatus.PENDING
+    assert sent == []
     harness.close()
 
 
-def test_someone_who_is_not_an_approver_is_refused(project: Path) -> None:
+def test_without_a_running_agent_the_decision_is_sent_and_waits(project: Path) -> None:
     harness, _ = agent(configure(project))
     _, approval_id = request_approval(harness)
-    assert cli("keys", "init", "--principal", "mallory")[0] == 0
-    code, out = cli("approvals", "approve", approval_id, "--as", "mallory", "--yes")
-    assert code == 1 and "mallory is not an approver" in out
-    assert harness.commands.find() == []
-    harness.close()
-
-
-def test_a_key_that_does_not_match_the_config_is_rejected(project: Path) -> None:
-    other = f"ed25519:{public_key_text(new_private_key())}"
-    harness, _ = agent(configure(project, approver_key=other))
-    _, approval_id = request_approval(harness)
-    assert cli("keys", "init")[0] == 0  # alice's local key is not the configured one
-    code, out = cli("approvals", "approve", approval_id, "--yes")
-    assert code == 1 and "invalid signature" in out
-    pending = harness.approvals.get(approval_id)
-    assert pending is not None and pending.status is ApprovalStatus.PENDING
-    harness.close()
-
-
-def test_a_key_file_others_can_read_is_refused(project: Path) -> None:
-    harness, _ = agent(configure(project))
-    _, approval_id = request_approval(harness)
-    key = Path(os.environ["AGENT_HARNESS_KEY_DIR"]) / "alice.key"
-    key.chmod(0o644)
-    code, out = cli("approvals", "approve", approval_id, "--yes")
-    assert code == 1 and "readable by other users" in out
-    harness.close()
-
-
-def test_a_damaged_key_file_is_refused(project: Path) -> None:
-    harness, _ = agent(configure(project))
-    _, approval_id = request_approval(harness)
-    key = Path(os.environ["AGENT_HARNESS_KEY_DIR"]) / "alice.key"
-    key.write_text("not a key\n")
-    code, out = cli("approvals", "approve", approval_id, "--yes")
-    assert code == 1 and "not an agent-harness private key" in out
-    harness.close()
-
-
-def test_approve_with_an_explicit_key_file(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    harness, _ = agent(configure(project))
-    _, approval_id = request_approval(harness)
-    key = Path(os.environ["AGENT_HARNESS_KEY_DIR"]) / "alice.key"
-    monkeypatch.setenv("AGENT_HARNESS_KEY_DIR", str(project.parent / "empty"))
-    code, out = cli("approvals", "approve", approval_id, "--key", str(key), "--yes")
-    assert code == 0 and "approved by alice" in out
+    code, out = cli("approvals", "approve", approval_id, "--yes", "--wait", "0")
+    assert code == 0 and "is the agent running?" in out
+    (command,) = harness.commands.find()
+    assert command.status is CommandStatus.PENDING
+    harness.commands.apply_pending()  # the agent, once it checks
+    approval = harness.approvals.get(approval_id)
+    assert approval is not None and approval.status is ApprovalStatus.APPROVED
     harness.close()
 
 
@@ -338,12 +296,10 @@ def test_help_lists_every_command(project: Path) -> None:
     for command in (
         "init",
         "config",
-        "keys",
         "agents",
         "runs",
         "actions",
         "approvals",
-        "reconcile",
     ):
         assert command in out
 
@@ -364,8 +320,6 @@ def test_commands_refuse_an_invalid_config(project: Path) -> None:
     (project / "harness.yaml").write_text("project: { name: x }\ncolour: blue\n")
     code, out = cli("agents", "list")
     assert code == 2 and "colour: unknown setting" in out
-    code, out = cli("keys", "init")
-    assert code == 2 and "colour" in out
 
 
 def test_harness_errors_are_reported_not_raised(
@@ -386,15 +340,21 @@ def test_harness_errors_are_reported_not_raised(
     harness.close()
 
 
-def test_invalid_principal_names_are_refused(project: Path) -> None:
-    code, out = cli("keys", "init", "--principal", "../../etc/x")
+def test_invalid_principal_names_are_refused(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configure(project)
+    monkeypatch.setattr("getpass.getuser", lambda: "../../etc/x")
+    code, out = cli("approvals", "approve", "x", "--yes")
     assert code == 1 and "invalid principal name" in out
 
 
 def test_inspect_shows_outcomes_and_deciders(project: Path) -> None:
-    harness, _ = agent(configure(project))
+    config = configure(project)
+    harness, _ = agent(config)
     _, approval_id = request_approval(harness)
-    assert cli("approvals", "approve", approval_id, "--yes")[0] == 0
+    with agent_process(config):
+        assert cli("approvals", "approve", approval_id, "--yes")[0] == 0
     code, out = cli("approvals", "inspect", approval_id)
     assert code == 0 and "decided by   alice" in out
 
@@ -413,20 +373,7 @@ def test_inspect_shows_outcomes_and_deciders(project: Path) -> None:
     harness.close()
 
 
-def test_a_key_file_without_the_private_prefix_is_refused(project: Path) -> None:
-    harness, _ = agent(configure(project))
-    _, approval_id = request_approval(harness)
-    key = Path(os.environ["AGENT_HARNESS_KEY_DIR"]) / "alice.key"
-    # e.g. the public key pasted by mistake: 32 bytes would load as a (wrong) private key
-    key.write_text(public_key_text(new_private_key()) + "\n")
-    code, out = cli("approvals", "approve", approval_id, "--yes")
-    assert code == 1 and "not an agent-harness private key" in out
-    harness.close()
-
-
-def test_reconcile_requests_a_reconciliation(project: Path) -> None:
-    from agentic_harness_core.core.enums import CommandType
-
+def test_actions_list_shows_an_unknown_outcome(project: Path) -> None:
     harness, _ = agent(configure(project))
 
     @harness.action(timeout_seconds=0.05)
@@ -445,12 +392,6 @@ def test_reconcile_requests_a_reconciliation(project: Path) -> None:
     execution_id = asyncio.run(main())
     code, out = cli("actions", "list", first_run(harness))
     assert code == 0 and execution_id[:8] in out and "outcome_unknown" in out
-    code, out = cli("reconcile", execution_id[:8])
-    assert code == 0 and "requested" in out
-    (command,) = harness.commands.find()
-    assert command.type is CommandType.RECONCILE and command.target_id == execution_id
-    code, out = cli("reconcile", "zzzz")
-    assert code == 1 and "no action with an unknown outcome matches" in out
     harness.close()
 
 

@@ -1,7 +1,7 @@
 """Project configuration (H-06, spec FR-12).
 
 YAML validated at startup. Unknown keys are rejected, required security controls can't be
-switched off, and secrets never belong in the file (approvers are public keys only, ADR-06).
+switched off, and secrets never belong in the file. Approvers are listed by name (ADR-06).
 Every error names the setting and never echoes its value.
 """
 
@@ -11,26 +11,20 @@ from pathlib import Path
 import pytest
 
 from agentic_harness_core import Harness
-from agentic_harness_core.core.approvals import new_private_key, private_key_text, public_key_text
 from agentic_harness_core.core.config import ConfigError, HarnessConfig, load_config
 
-ALICE = new_private_key()
-ALICE_PUBLIC = f"ed25519:{public_key_text(ALICE)}"
-
-FULL = f"""
+FULL = """
 project:
   name: demo-agent
   environment: development
 harness:
-  storage: {{ backend: sqlite, path: .harness/data.db }}
-  execution:
-    {{ max_duration_seconds: 300, max_action_calls: 30, max_executions: 10, max_retries: 2 }}
-  security: {{ default_action: deny, require_policy: true, approval_timeout_seconds: 120 }}
-  observability: {{ enabled: true, redact_secrets: true }}
+  storage: { backend: sqlite, path: .harness/data.db }
+  execution: { max_duration_seconds: 300, max_action_calls: 30, max_executions: 10 }
+  security: { default_action: deny, require_policy: true, approval_timeout_seconds: 120 }
+  observability: { enabled: true, redact_secrets: true }
 agents:
-  - {{ name: demo-agent, runtime: python, enabled: true }}
-approvers:
-  - {{ principal_id: alice, public_key: "{ALICE_PUBLIC}" }}
+  - { name: demo-agent, runtime: python, enabled: true }
+approvers: [alice]
 """
 
 
@@ -57,7 +51,7 @@ def test_the_spec_example_loads(tmp_path: Path) -> None:
     assert config.harness.execution.max_action_calls == 30
     assert config.harness.security.approval_timeout_seconds == 120
     assert [a.name for a in config.agents] == ["demo-agent"]
-    assert config.approvers[0].principal_id == "alice"
+    assert config.approvers == ["alice"]
 
 
 def test_only_the_project_name_is_required(tmp_path: Path) -> None:
@@ -103,35 +97,15 @@ def test_secrets_are_refused_and_never_echoed(tmp_path: Path) -> None:
     assert "sk-live-123456" not in message
 
 
-def test_a_private_key_in_place_of_a_public_key_is_refused(tmp_path: Path) -> None:
-    private = f"ed25519-private:{private_key_text(ALICE)}"
-    message = error_of(
-        tmp_path,
-        f'project: {{ name: x }}\napprovers:\n  - {{ principal_id: a, public_key: "{private}" }}\n',
-    )
-    assert "approvers.0.public_key" in message
-    assert "private key" in message
-    assert private_key_text(ALICE) not in message
-
-
-@pytest.mark.parametrize(
-    "key",
-    ["nonsense", "ed25519:nonsense", "ed25519:not*base64", "ed25519:AAAA", public_key_text(ALICE)],
-)
-def test_public_keys_must_be_ed25519_with_prefix(tmp_path: Path, key: str) -> None:
-    message = error_of(
-        tmp_path,
-        f'project: {{ name: x }}\napprovers:\n  - {{ principal_id: a, public_key: "{key}" }}\n',
-    )
-    assert "approvers.0.public_key" in message
-    assert 'expected "ed25519:<base64 public key>"' in message
+def test_approvers_are_names(tmp_path: Path) -> None:
+    assert "approvers.0" in error_of(tmp_path, 'project: { name: x }\napprovers: [""]\n')
+    assert "approvers.0" in error_of(tmp_path, 'project: { name: x }\napprovers: ["Alice Smith"]\n')
+    old_style = error_of(tmp_path, "project: { name: x }\napprovers:\n  - { principal_id: a }\n")
+    assert "approvers are names now" in old_style
 
 
 def test_duplicate_names_are_refused(tmp_path: Path) -> None:
-    approvers = f'  - {{ principal_id: a, public_key: "{ALICE_PUBLIC}" }}\n'
-    assert "duplicate approver" in error_of(
-        tmp_path, f"project: {{ name: x }}\napprovers:\n{approvers}{approvers}"
-    )
+    assert "duplicate approver" in error_of(tmp_path, "project: { name: x }\napprovers: [a, a]\n")
     assert "duplicate agent" in error_of(
         tmp_path, "project: { name: x }\nagents:\n  - { name: a }\n  - { name: a }\n"
     )
@@ -167,7 +141,7 @@ def test_harness_from_config(tmp_path: Path) -> None:
     harness = Harness.from_config(path)
 
     assert (tmp_path / ".harness" / "data.db").exists()  # relative to the config file
-    assert harness.approvals.knows("alice")
+    assert harness.approvals.is_approver("alice")
     assert harness.approvals.timeout_seconds == 120
     agent = harness.get_agent("demo-agent")
     assert agent is not None and agent.enabled
@@ -180,7 +154,7 @@ def test_harness_from_config(tmp_path: Path) -> None:
         overridden = tx.budgets.get(run_id=override.id)
     assert defaults is not None
     assert (defaults.max_duration_seconds, defaults.max_action_calls) == (300, 30)
-    assert (defaults.max_executions, defaults.max_retries) == (10, 2)
+    assert defaults.max_executions == 10
     assert overridden is not None and overridden.max_action_calls == 5
     harness.close()
 

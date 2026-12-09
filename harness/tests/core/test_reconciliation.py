@@ -1,9 +1,8 @@
-"""Unknown outcomes, reconciliation and retries (H-16, FR-09, ADR-08).
+"""Unknown outcomes and reconciliation (H-16, FR-09, ADR-08).
 
 An action whose outcome is unknown is never resent blindly. A reconciler (one per action,
 written by the application) asks the external system what happened, and the harness records
-the answer. Retries happen only after a definite failure, and only as far as the action's
-`max_retries` and the run's budget allow.
+the answer. After a definite failure the application retries with a new key.
 """
 
 import asyncio
@@ -16,7 +15,6 @@ from agentic_harness_core.core.enums import (
     ActionState,
     ActorKind,
     Channel,
-    CommandStatus,
     EventType,
     FailureCategory,
     RunState,
@@ -40,13 +38,13 @@ class Bank:
         self.down_for_lookups = False
 
 
-def build(db: Path, *, reconciler: bool = True, max_retries: int = 0) -> tuple[Harness, Bank]:
+def build(db: Path, *, reconciler: bool = True) -> tuple[Harness, Bank]:
     harness = Harness.sqlite(db)
     harness.register_agent(name="payer")
     harness.register_agent(name="other")
     bank = Bank()
 
-    @harness.action(timeout_seconds=0.05, max_retries=max_retries)
+    @harness.action(timeout_seconds=0.05)
     async def transfer(amount: int, to: str) -> dict[str, object]:
         """Send money, referenced by the idempotency key."""
         from agentic_harness_core import ExternalServiceError, current_idempotency_key
@@ -321,126 +319,14 @@ def test_reconcile_all_settles_every_open_action_and_ends_interrupted_runs(
     harness.close()
 
 
-def test_a_reconcile_command_is_applied_by_the_agent_process(tmp_path: Path) -> None:
-    db = tmp_path / "h.db"
-    harness, bank = build(db)
-    execution_id = unknown_transfer(harness, bank)
-    cli = Harness.sqlite(db)  # another process: no reconcilers here
-    command = cli.commands.reconcile(execution_id, OPERATOR)
-    assert command.status is CommandStatus.PENDING
-    assert cli.commands.apply_pending() == []  # it can't reconcile; left for the agent
-    with harness.store.read() as tx:
-        execution = tx.action_executions.get(id=execution_id)
-        events = [e.type for e in tx.events.list_for_run(execution.run_id if execution else "")]
-    assert EventType.RECONCILIATION_REQUESTED in events
-
-    (other_call,) = call(harness, (ORDER, None))  # any governed call applies it
-    assert other_call.status is GatewayStatus.SUCCEEDED
-    assert state_of(harness, execution_id) is ActionState.SUCCEEDED
-    stored = harness.commands.get(command.id)
-    assert stored is not None and stored.status is CommandStatus.APPLIED
-    cli.close()
-    harness.close()
+# --- never resent --------------------------------------------------------------------------------
 
 
-def test_reconcile_all_applies_pending_commands_too(tmp_path: Path) -> None:
+def test_an_unknown_outcome_is_never_resent(tmp_path: Path) -> None:
     harness, bank = build(tmp_path / "h.db")
-    execution_id = unknown_transfer(harness, bank)
-    command = harness.commands.reconcile(execution_id, OPERATOR)
-    asyncio.run(harness.reconcile_all())
-    stored = harness.commands.get(command.id)
-    assert stored is not None and stored.status is CommandStatus.APPLIED
-    harness.close()
-
-
-def test_a_reconcile_command_that_cannot_settle_is_rejected_with_the_reason(
-    tmp_path: Path,
-) -> None:
-    harness, bank = build(tmp_path / "h.db")
-    execution_id = unknown_transfer(harness, bank)
-    bank.down_for_lookups = True
-    command = harness.commands.reconcile(execution_id, OPERATOR)
-    asyncio.run(harness.reconcile_pending())
-    stored = harness.commands.get(command.id)
-    assert stored is not None and stored.status is CommandStatus.REJECTED
-    assert stored.rejection_reason is not None and "unreachable" in stored.rejection_reason
-    harness.close()
-
-
-def test_reconcile_commands_need_a_known_execution(tmp_path: Path) -> None:
-    harness, _ = build(tmp_path / "h.db")
-    with pytest.raises(HarnessError, match="unknown action execution"):
-        harness.commands.reconcile("nope", OPERATOR)
-    harness.close()
-
-
-def test_pending_commands_for_actions_without_a_reconciler_here_are_left(tmp_path: Path) -> None:
-    db = tmp_path / "h.db"
-    harness, bank = build(db)
-    execution_id = unknown_transfer(harness, bank)
-    command = harness.commands.reconcile(execution_id, OPERATOR)
-    plain = Harness.sqlite(db)  # knows no reconcilers
-    asyncio.run(plain.reconcile_pending())
-    stored = plain.commands.get(command.id)
-    assert stored is not None and stored.status is CommandStatus.PENDING
-    plain.close()
-    harness.close()
-
-
-# --- retries --------------------------------------------------------------------------------
-
-
-def test_a_definite_failure_is_retried_up_to_max_retries(tmp_path: Path) -> None:
-    harness, bank = build(tmp_path / "h.db", max_retries=1)
-    bank.refuse = True
-    first, retry, too_many = call(harness, (ORDER, "inv-1"), (ORDER, "inv-1"), (ORDER, "inv-1"))
-    assert first.status is retry.status is GatewayStatus.FAILED
-    assert not retry.duplicate and retry.idempotency_key == "inv-1#2"  # a new attempt
-    assert too_many.status is GatewayStatus.FAILED and too_many.duplicate
-    assert bank.calls == 2
-    harness.close()
-
-
-def test_a_successful_retry_answers_later_duplicates(tmp_path: Path) -> None:
-    harness, bank = build(tmp_path / "h.db", max_retries=2)
-    bank.refuse = True
-    (first,) = call(harness, (ORDER, "inv-1"))
-    bank.refuse = False
-    retry, again = call(harness, (ORDER, "inv-1"), (ORDER, "inv-1"))
-    assert first.status is GatewayStatus.FAILED
-    assert retry.status is GatewayStatus.SUCCEEDED and retry.result == {"reference": "inv-1#2"}
-    assert again.status is GatewayStatus.SUCCEEDED and again.duplicate
-    assert again.result == retry.result
-    assert bank.calls == 2
-    harness.close()
-
-
-def test_an_unknown_outcome_is_never_retried_even_with_retries_allowed(tmp_path: Path) -> None:
-    harness, bank = build(tmp_path / "h.db", max_retries=3)
     unknown_transfer(harness, bank)
     (again,) = call(harness, (ORDER, "inv-1"))
     assert again.status is GatewayStatus.OUTCOME_UNKNOWN
-    assert bank.calls == 1
-    harness.close()
-
-
-def test_retries_count_against_the_run_budget(tmp_path: Path) -> None:
-    harness, bank = build(tmp_path / "h.db", max_retries=5)
-    harness.run_defaults = harness.run_defaults.model_copy(update={"max_retries": 1})
-    bank.refuse = True
-    results = call(harness, (ORDER, "inv-1"), (ORDER, "inv-1"), (ORDER, "inv-1"))
-    assert [r.status for r in results] == [GatewayStatus.FAILED] * 2 + [GatewayStatus.DENIED]
-    assert results[2].error is not None
-    assert results[2].error.category is FailureCategory.BUDGET
-    assert bank.calls == 2
-    harness.close()
-
-
-def test_a_retry_still_needs_the_same_arguments(tmp_path: Path) -> None:
-    harness, bank = build(tmp_path / "h.db", max_retries=1)
-    bank.refuse = True
-    _, changed = call(harness, (ORDER, "inv-1"), ({"amount": 60, "to": "ACME"}, "inv-1"))
-    assert changed.status is GatewayStatus.DENIED
     assert bank.calls == 1
     harness.close()
 
@@ -492,27 +378,4 @@ def test_an_interrupted_run_stays_open_while_any_action_is_unknown(tmp_path: Pat
     with harness.store.read() as tx:
         after = tx.runs.get(id=run.id)
     assert after is not None and after.state is RunState.RECOVERY_REQUIRED  # refund still open
-    harness.close()
-
-
-def test_reconcile_pending_skips_other_commands_and_finish_is_once(tmp_path: Path) -> None:
-    harness, _ = build(tmp_path / "h.db")
-    run = harness.create_run("payer")
-    cancel = harness.commands.cancel(run.id, OPERATOR, apply=False)
-    assert asyncio.run(harness.reconcile_pending()) == []
-    pending = harness.commands.get(cancel.id)
-    assert pending is not None and pending.status is CommandStatus.PENDING
-    applied = harness.commands.apply(cancel.id)
-    again = harness.commands.finish(cancel.id, applied=False, reason="late")
-    assert again.status is applied.status is CommandStatus.APPLIED  # unchanged
-    harness.close()
-
-
-def test_retries_are_unlimited_for_runs_without_a_budget(tmp_path: Path) -> None:
-    from agentic_harness_core.core.budgets import charge_retry
-    from agentic_harness_core.core.models import Run
-
-    harness, _ = build(tmp_path / "h.db")
-    with harness.store.transaction() as tx:
-        assert charge_retry(tx, Run(agent_id="nobody")) is None
     harness.close()

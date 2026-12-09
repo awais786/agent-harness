@@ -1,8 +1,8 @@
 """Approval manager (H-13, spec FR-05, ADR-05, ADR-06).
 
 An approval is bound to the exact request (arguments, action version, policy version),
-decided once, by a registered human approver whose Ed25519 signature the harness checks,
-before it expires. The run's agent can never decide, and a database edit can't forge one.
+decided once, by a registered human approver, before it expires. The run's agent can never
+decide, and arguments changed after the request are refused.
 """
 
 import asyncio
@@ -14,16 +14,7 @@ from pathlib import Path
 import pytest
 
 from agentic_harness_core import Harness
-from agentic_harness_core.core.approvals import (
-    DecisionResult,
-    SignedDecision,
-    binding_hash,
-    load_private_key,
-    new_private_key,
-    private_key_text,
-    public_key_text,
-    sign_decision,
-)
+from agentic_harness_core.core.approvals import DecisionResult, binding_hash
 from agentic_harness_core.core.enums import (
     ActionState,
     ApprovalStatus,
@@ -31,7 +22,6 @@ from agentic_harness_core.core.enums import (
     EventType,
     FailureCategory,
 )
-from agentic_harness_core.core.errors import HarnessError
 from agentic_harness_core.core.gateway import GatewayStatus
 from agentic_harness_core.core.models import (
     ActionExecution,
@@ -41,17 +31,13 @@ from agentic_harness_core.core.models import (
     utc_now,
 )
 
-ALICE = new_private_key()
-BOB = new_private_key()
-MALLORY = new_private_key()  # never registered
-
 
 def build(db: Path, *, timeout: float = 300) -> Harness:
     harness = Harness.sqlite(db, approval_timeout_seconds=timeout)
     harness.gateway.wait_for_approval = False  # these tests decide outside a waiting call
     harness.register_agent(name="payer")
-    harness.add_approver("alice", public_key_text(ALICE))
-    harness.add_approver("bob", public_key_text(BOB))
+    harness.add_approver("alice")
+    harness.add_approver("bob")
 
     @harness.action()
     async def transfer(amount: int, to: str) -> dict[str, object]:
@@ -132,18 +118,17 @@ def test_binding_changes_with_any_bound_part() -> None:
 # --- deciding -------------------------------------------------------------------------------
 
 
-def test_approve_with_a_valid_signature(tmp_path: Path) -> None:
+def test_approve(tmp_path: Path) -> None:
     harness = build(tmp_path / "h.db")
     approval = request(harness)
 
-    result = harness.approvals.decide(sign_decision(ALICE, approval, "approve", "alice"))
+    result = harness.approvals.decide(approval.id, "approve", "alice")
 
     assert result == DecisionResult(applied=True, reason="approved by alice")
     stored = harness.approvals.get(approval.id)
     assert stored is not None and stored.status is ApprovalStatus.APPROVED
     assert stored.decided_by is not None
     assert (stored.decided_by.id, stored.decided_by.channel) == ("alice", Channel.CLI)
-    assert stored.signature is not None
     assert harness.approvals.verify(stored)
     assert execution_state(harness, approval) == (ActionState.AUTHORIZED, None)
     types = event_types(harness, approval)
@@ -156,55 +141,30 @@ def test_reject(tmp_path: Path) -> None:
     harness = build(tmp_path / "h.db")
     approval = request(harness)
 
-    result = harness.approvals.decide(sign_decision(BOB, approval, "reject", "bob"))
+    result = harness.approvals.decide(approval.id, "reject", "bob")
 
     assert result == DecisionResult(applied=True, reason="rejected by bob")
     stored = harness.approvals.get(approval.id)
     assert stored is not None and stored.status is ApprovalStatus.REJECTED
-    assert harness.approvals.verify(stored)
+    assert harness.approvals.verify(stored) is False  # only an approval lets it run
     assert execution_state(harness, approval) == (
         ActionState.REJECTED, FailureCategory.APPROVAL_REJECTED,
     )  # fmt: skip
     harness.close()
 
 
-def refused(harness: Harness, signed: SignedDecision, reason: str) -> None:
-    result = harness.approvals.decide(signed)
+def refused(harness: Harness, approval_id: str, reason: str, who: str = "alice") -> None:
+    result = harness.approvals.decide(approval_id, "approve", who)
     assert result == DecisionResult(applied=False, reason=reason)
 
 
 def test_reuse_is_refused(tmp_path: Path) -> None:
     harness = build(tmp_path / "h.db")
     approval = request(harness)
-    signed = sign_decision(ALICE, approval, "approve", "alice")
-    assert harness.approvals.decide(signed).applied
+    assert harness.approvals.decide(approval.id, "approve", "alice").applied
 
-    refused(harness, signed, "approval is already APPROVED")
-    refused(harness, sign_decision(BOB, approval, "reject", "bob"), "approval is already APPROVED")
-    harness.close()
-
-
-def test_a_signature_cannot_be_moved_to_another_approval(tmp_path: Path) -> None:
-    harness = build(tmp_path / "h.db")
-    first, second = request(harness, 500), request(harness, 900)
-    signed_first = sign_decision(ALICE, first, "approve", "alice")
-
-    moved = signed_first.model_copy(update={"approval_id": second.id})
-    refused(harness, moved, "signature does not match this approval")
-    retargeted = moved.model_copy(update={"binding_hash": second.binding_hash})
-    refused(harness, retargeted, "invalid signature")
-    assert harness.approvals.get(second.id).status is ApprovalStatus.PENDING  # type: ignore[union-attr]
-    harness.close()
-
-
-def test_a_decision_signed_for_other_arguments_is_refused(tmp_path: Path) -> None:
-    harness = build(tmp_path / "h.db")
-    approval = request(harness, 500)
-    other = binding_hash({"amount": 5, "to": "ACME"}, action="transfer", action_version=1,
-                         policy="payments", policy_version=1)  # fmt: skip
-    signed = sign_decision(ALICE, approval.model_copy(update={"binding_hash": other}),
-                           "approve", "alice")  # fmt: skip
-    refused(harness, signed, "signature does not match this approval")
+    refused(harness, approval.id, "approval is already APPROVED")
+    refused(harness, approval.id, "approval is already APPROVED", who="bob")
     harness.close()
 
 
@@ -217,8 +177,7 @@ def test_arguments_changed_in_the_database_are_detected(tmp_path: Path) -> None:
         conn.execute("UPDATE sensitive_arguments SET data = replace(data, '500', '50000')")
     conn.close()
 
-    refused(harness, sign_decision(ALICE, approval, "approve", "alice"),
-            "arguments changed since the approval was requested")  # fmt: skip
+    refused(harness, approval.id, "arguments changed since the approval was requested")  # fmt: skip
     harness.close()
 
 
@@ -230,15 +189,14 @@ def test_expired_approvals_cannot_be_decided(
     later = utc_now() + timedelta(seconds=61)
     monkeypatch.setattr("agentic_harness_core.core.approvals.utc_now", lambda: later)
 
-    refused(harness, sign_decision(ALICE, approval, "approve", "alice"), "approval expired")
+    refused(harness, approval.id, "approval expired")
     stored = harness.approvals.get(approval.id)
     assert stored is not None and stored.status is ApprovalStatus.EXPIRED
     assert execution_state(harness, approval) == (
         ActionState.EXPIRED, FailureCategory.APPROVAL_EXPIRED,
     )  # fmt: skip
     assert EventType.APPROVAL_EXPIRED in event_types(harness, approval)
-    refused(harness, sign_decision(ALICE, approval, "approve", "alice"),
-            "approval is already EXPIRED")  # fmt: skip
+    refused(harness, approval.id, "approval is already EXPIRED")  # fmt: skip
     harness.close()
 
 
@@ -256,33 +214,25 @@ def test_expire_marks_only_due_approvals(tmp_path: Path, monkeypatch: pytest.Mon
 
 def test_the_runs_agent_can_never_decide(tmp_path: Path) -> None:
     harness = build(tmp_path / "h.db")
-    agent_key = new_private_key()
-    harness.add_approver("payer", public_key_text(agent_key))  # misconfigured on purpose
+    harness.add_approver("payer")  # misconfigured on purpose
     approval = request(harness)
 
-    refused(harness, sign_decision(agent_key, approval, "approve", "payer"),
-            "the run's agent cannot decide its own approval")  # fmt: skip
+    refused(harness, approval.id, "the run's agent cannot decide its own approval", who="payer")
     harness.close()
 
 
-def test_unregistered_and_wrong_keys_are_refused(tmp_path: Path) -> None:
+def test_unregistered_principals_are_refused(tmp_path: Path) -> None:
     harness = build(tmp_path / "h.db")
     approval = request(harness)
 
-    refused(harness, sign_decision(MALLORY, approval, "approve", "mallory"),
-            "mallory is not a registered approver")  # fmt: skip
-    refused(harness, sign_decision(MALLORY, approval, "approve", "alice"), "invalid signature")
-    garbage = sign_decision(ALICE, approval, "approve", "alice").model_copy(
-        update={"signature": "not base64!"}
-    )
-    refused(harness, garbage, "invalid signature")
+    refused(harness, approval.id, "mallory is not a registered approver", who="mallory")
     harness.close()
 
 
 def test_refused_attempts_are_recorded(tmp_path: Path) -> None:
     harness = build(tmp_path / "h.db")
     approval = request(harness)
-    harness.approvals.decide(sign_decision(MALLORY, approval, "approve", "mallory"))
+    harness.approvals.decide(approval.id, "approve", "mallory")
     with harness.store.read() as tx:
         received = [
             e for e in tx.events.list_for_run(approval.run_id)
@@ -297,11 +247,8 @@ def test_refused_attempts_are_recorded(tmp_path: Path) -> None:
 
 def test_unknown_approval(tmp_path: Path) -> None:
     harness = build(tmp_path / "h.db")
-    approval = request(harness)
-    ghost = sign_decision(ALICE, approval, "approve", "alice").model_copy(
-        update={"approval_id": "nope"}
-    )
-    refused(harness, ghost, "unknown approval")
+    request(harness)
+    refused(harness, "nope", "unknown approval")
     assert harness.approvals.arguments("nope") is None
     harness.close()
 
@@ -314,15 +261,15 @@ def test_two_approvers_racing_exactly_one_wins(tmp_path: Path) -> None:
     results: list[DecisionResult] = []
     barrier = threading.Barrier(2)
 
-    def decide(key: object, who: str, decision: str) -> None:
+    def decide(who: str, decision: str) -> None:
         harness = build(db)  # each approver is a separate process in real life
         barrier.wait()
-        results.append(harness.approvals.decide(sign_decision(key, approval, decision, who)))  # type: ignore[arg-type]
+        results.append(harness.approvals.decide(approval.id, decision, who))  # type: ignore[arg-type]
         harness.close()
 
     threads = [
-        threading.Thread(target=decide, args=(ALICE, "alice", "approve")),
-        threading.Thread(target=decide, args=(BOB, "bob", "reject")),
+        threading.Thread(target=decide, args=("alice", "approve")),
+        threading.Thread(target=decide, args=("bob", "reject")),
     ]
     for t in threads:
         t.start()
@@ -337,7 +284,7 @@ def test_lost_compare_and_set_is_refused(tmp_path: Path, monkeypatch: pytest.Mon
     """If another process decides between our read and our write, our write must not win."""
     harness = build(tmp_path / "h.db")
     approval = request(harness)
-    assert harness.approvals.decide(sign_decision(BOB, approval, "reject", "bob")).applied
+    assert harness.approvals.decide(approval.id, "reject", "bob").applied
 
     from agentic_harness_core.core.storage import sqlite as sqlite_store
 
@@ -348,57 +295,16 @@ def test_lost_compare_and_set_is_refused(tmp_path: Path, monkeypatch: pytest.Mon
         if isinstance(found, Approval):  # pretend we read it before bob decided
             return Approval.model_validate(
                 {**found.model_dump(), "status": "PENDING", "decided_by": None,
-                 "decided_at": None, "signature": None}
+                 "decided_at": None}
             )  # fmt: skip
         if isinstance(found, ActionExecution):
             return found.model_copy(update={"state": ActionState.WAITING_APPROVAL})
         return found
 
     monkeypatch.setattr(sqlite_store._Repository, "get", stale_get)
-    refused(harness, sign_decision(ALICE, approval, "approve", "alice"),
-            "decided by someone else first")  # fmt: skip
+    refused(harness, approval.id, "decided by someone else first")  # fmt: skip
     monkeypatch.undo()
     assert harness.approvals.get(approval.id).status is ApprovalStatus.REJECTED  # type: ignore[union-attr]
-    harness.close()
-
-
-# --- forged decisions -----------------------------------------------------------------------
-
-
-def test_a_database_edit_cannot_forge_an_approval(tmp_path: Path) -> None:
-    db = tmp_path / "h.db"
-    harness = build(db)
-    approval = request(harness)
-    conn = sqlite3.connect(db)
-    with conn:
-        conn.execute(
-            """UPDATE approvals SET status = 'APPROVED', data = json_set(data,
-                 '$.status', 'APPROVED',
-                 '$.decided_by', json('{"kind": "human", "id": "alice", "channel": "cli"}'),
-                 '$.decided_at', '2026-12-09T10:00:00Z',
-                 '$.signature', 'AAAA')
-               WHERE id = ?""",
-            (approval.id,),
-        )
-    conn.close()
-    forged = harness.approvals.get(approval.id)
-    assert forged is not None and forged.status is ApprovalStatus.APPROVED
-    assert harness.approvals.verify(forged) is False
-    harness.close()
-
-
-def test_verify_detects_a_signature_copied_from_another_approval(tmp_path: Path) -> None:
-    harness = build(tmp_path / "h.db")
-    first, second = request(harness, 500), request(harness, 900)
-    harness.approvals.decide(sign_decision(ALICE, first, "approve", "alice"))
-    real = harness.approvals.get(first.id)
-    assert real is not None
-    copied = second.model_copy(update={
-        "status": ApprovalStatus.APPROVED, "decided_by": real.decided_by,
-        "decided_at": real.decided_at, "signature": real.signature,
-    })  # fmt: skip
-    assert harness.approvals.verify(copied) is False
-    assert harness.approvals.verify(second) is False  # still pending: nothing to verify
     harness.close()
 
 
@@ -406,37 +312,13 @@ def test_verify_fails_if_the_approver_was_removed(tmp_path: Path) -> None:
     db = tmp_path / "h.db"
     harness = build(db)
     approval = request(harness)
-    harness.approvals.decide(sign_decision(ALICE, approval, "approve", "alice"))
+    harness.approvals.decide(approval.id, "approve", "alice")
     harness.close()
 
     without_alice = Harness.sqlite(db)
     stored = without_alice.approvals.get(approval.id)
     assert stored is not None and without_alice.approvals.verify(stored) is False
     without_alice.close()
-
-
-# --- keys -----------------------------------------------------------------------------------
-
-
-def test_keys_round_trip_as_text() -> None:
-    key = new_private_key()
-    again = load_private_key(private_key_text(key))
-    assert public_key_text(again) == public_key_text(key)
-    assert len(public_key_text(key)) == 44  # 32 bytes, base64
-
-
-def test_add_approver_checks_the_public_key(tmp_path: Path) -> None:
-    harness = Harness.sqlite(tmp_path / "h.db")
-    with pytest.raises(HarnessError, match="not a valid Ed25519 public key"):
-        harness.add_approver("alice", "nonsense")
-    with pytest.raises(HarnessError, match="not a valid Ed25519 public key"):
-        harness.add_approver("alice", "AAAA")  # base64, but not 32 bytes
-    harness.close()
-
-
-def test_load_private_key_rejects_garbage() -> None:
-    with pytest.raises(HarnessError, match="not a valid Ed25519 private key"):
-        load_private_key("nonsense")
 
 
 def test_deleted_arguments_are_detected(tmp_path: Path) -> None:
@@ -447,8 +329,7 @@ def test_deleted_arguments_are_detected(tmp_path: Path) -> None:
     with conn:
         conn.execute("DELETE FROM sensitive_arguments")
     conn.close()
-    refused(harness, sign_decision(ALICE, approval, "approve", "alice"),
-            "arguments changed since the approval was requested")  # fmt: skip
+    refused(harness, approval.id, "arguments changed since the approval was requested")  # fmt: skip
     harness.close()
 
 
@@ -457,7 +338,7 @@ def test_expiry_loses_to_a_decision_made_at_the_same_moment(
 ) -> None:
     harness = build(tmp_path / "h.db", timeout=60)
     approval = request(harness)
-    assert harness.approvals.decide(sign_decision(BOB, approval, "reject", "bob")).applied
+    assert harness.approvals.decide(approval.id, "reject", "bob").applied
 
     from agentic_harness_core.core.storage import sqlite as sqlite_store
 
@@ -468,7 +349,7 @@ def test_expiry_loses_to_a_decision_made_at_the_same_moment(
         if isinstance(found, Approval):
             return Approval.model_validate(
                 {**found.model_dump(), "status": "PENDING", "decided_by": None,
-                 "decided_at": None, "signature": None}
+                 "decided_at": None}
             )  # fmt: skip
         return found
 
@@ -486,7 +367,7 @@ def test_arguments_changed_after_approval_fail_verification(tmp_path: Path) -> N
     db = tmp_path / "h.db"
     harness = build(db)
     approval = request(harness, 500)
-    assert harness.approvals.decide(sign_decision(ALICE, approval, "approve", "alice")).applied
+    assert harness.approvals.decide(approval.id, "approve", "alice").applied
     approved = harness.approvals.get(approval.id)
     assert approved is not None and harness.approvals.verify(approved)
 

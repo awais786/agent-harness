@@ -52,17 +52,11 @@ def build(db: Path) -> tuple[Harness, Bank]:
         bank.sent.append((amount, current_idempotency_key()))
         return {"sent": amount, "reference": current_idempotency_key()}
 
-    @harness.action(idempotency="required")
-    async def place_order(symbol: str) -> dict[str, object]:
-        """An action that may only run with an application key."""
-        return {"placed": symbol}
-
     harness.add_policy(
         Policy(
             name="payments", action="transfer", limits=(ArgumentLimit(argument="amount", max=100),)
         )
     )
-    harness.add_policy(Policy(name="orders", action="place_order"))
     return harness, bank
 
 
@@ -118,18 +112,6 @@ def test_invalid_application_keys_are_refused(tmp_path: Path, key: str) -> None:
     assert result.status is GatewayStatus.DENIED
     assert result.error is not None and "idempotency key" in result.error.message
     assert bank.sent == []
-    harness.close()
-
-
-def test_required_idempotency_refuses_calls_without_an_application_key(tmp_path: Path) -> None:
-    harness, _ = build(tmp_path / "h.db")
-    without, with_key = call(
-        harness, ("place_order", {"symbol": "PSO"}, None), ("place_order", {"symbol": "PSO"}, "o-1")
-    )
-    assert without.status is GatewayStatus.DENIED
-    assert without.error is not None
-    assert without.error.message == "place_order needs an idempotency key from the application"
-    assert with_key.status is GatewayStatus.SUCCEEDED
     harness.close()
 
 

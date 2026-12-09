@@ -16,12 +16,7 @@ from pathlib import Path
 
 from agentic_harness_core import Harness, RunContext
 from agentic_harness_core.connectors.tool_schema import dispatch_openai
-from agentic_harness_core.core.approvals import (
-    DecisionResult,
-    new_private_key,
-    public_key_text,
-    sign_decision,
-)
+from agentic_harness_core.core.approvals import DecisionResult
 from agentic_harness_core.core.enums import (
     ActionState,
     ApprovalStatus,
@@ -38,7 +33,6 @@ from agentic_harness_core.core.models import (
 )
 from agentic_harness_core.core.runs import transition_run
 
-ALICE = new_private_key()
 BIG = {"amount": 500, "to": "ACME"}
 LIMIT = 10  # seconds: no waiting call in these tests may take longer
 
@@ -48,7 +42,7 @@ def build(db: Path, *, timeout: float = 30, approvers: bool = True) -> tuple[Har
     harness.gateway.approval_poll_seconds = 0.01
     harness.register_agent(name="payer")
     if approvers:
-        harness.add_approver("alice", public_key_text(ALICE))
+        harness.add_approver("alice")
     sent: list[int] = []
 
     @harness.action()
@@ -103,13 +97,13 @@ def scenario(
 
 
 def approve(harness: Harness, approval: Approval, run: RunContext) -> DecisionResult:
-    result = harness.approvals.decide(sign_decision(ALICE, approval, "approve", "alice"))
+    result = harness.approvals.decide(approval.id, "approve", "alice")
     assert result.applied
     return result
 
 
 def reject(harness: Harness, approval: Approval, run: RunContext) -> DecisionResult:
-    result = harness.approvals.decide(sign_decision(ALICE, approval, "reject", "alice"))
+    result = harness.approvals.decide(approval.id, "reject", "alice")
     assert result.applied
     return result
 
@@ -215,7 +209,7 @@ def test_the_run_goes_on_after_a_decision(tmp_path: Path) -> None:
 # --- safety ---------------------------------------------------------------------------------
 
 
-def test_a_forged_approval_is_not_executed(tmp_path: Path) -> None:
+def test_an_approval_forged_in_the_database_is_not_executed(tmp_path: Path) -> None:
     db = tmp_path / "h.db"
     harness, sent = build(db)
 
@@ -225,8 +219,8 @@ def test_a_forged_approval_is_not_executed(tmp_path: Path) -> None:
             conn.execute(
                 """UPDATE approvals SET status = 'APPROVED', data = json_set(data,
                      '$.status', 'APPROVED',
-                     '$.decided_by', json('{"kind": "human", "id": "alice", "channel": "cli"}'),
-                     '$.decided_at', '2026-12-09T10:00:00Z', '$.signature', 'AAAA')
+                     '$.decided_by', json('{"kind": "human", "id": "mallory", "channel": "cli"}'),
+                     '$.decided_at', '2026-12-09T10:00:00Z')
                    WHERE id = ?""",
                 (approval.id,),
             )
@@ -310,7 +304,7 @@ def test_cancelling_the_waiting_agent_withdraws_the_request(tmp_path: Path) -> N
     assert approval is not None and approval.status is ApprovalStatus.EXPIRED
     assert harness.approvals.pending() == []
     assert action_of(harness, seen["approval"]) == (ActionState.CANCELLED, None)
-    refused = harness.approvals.decide(sign_decision(ALICE, approval, "approve", "alice"))
+    refused = harness.approvals.decide(approval.id, "approve", "alice")
     assert refused == DecisionResult(applied=False, reason="approval is already EXPIRED")
     assert sent == []
     harness.close()
@@ -337,7 +331,7 @@ def test_a_request_no_longer_waiting_cannot_be_decided(tmp_path: Path) -> None:
             (approval.action_execution_id,),
         )
     conn.close()
-    result = harness.approvals.decide(sign_decision(ALICE, approval, "approve", "alice"))
+    result = harness.approvals.decide(approval.id, "approve", "alice")
     assert result == DecisionResult(applied=False, reason="the request is no longer waiting")
     harness.close()
 
@@ -375,7 +369,7 @@ def _decide_then_cancel(tmp_path: Path, decision: str) -> tuple[Harness, list[in
             call = asyncio.create_task(run.call("transfer", BIG))
             approval = await pending_approval(harness)
             seen["approval"] = approval.id
-            harness.approvals.decide(sign_decision(ALICE, approval, decision, "alice"))  # type: ignore[arg-type]
+            harness.approvals.decide(approval.id, decision, "alice")  # type: ignore[arg-type]
             call.cancel()  # cancelled before it noticed the decision
             await call
 

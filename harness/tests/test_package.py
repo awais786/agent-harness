@@ -8,5 +8,5 @@ def test_version_is_exposed() -> None:
 
 
 def test_subpackages_import() -> None:
-    for name in ("core", "connectors", "server", "cli"):
+    for name in ("core", "connectors", "cli"):
         importlib.import_module(f"agentic_harness_core.{name}")

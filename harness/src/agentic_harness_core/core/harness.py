@@ -17,7 +17,7 @@ import logging
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Literal, Self
+from typing import Self
 
 from agentic_harness_core.core.actions import ActionFunction, ActionRegistry
 from agentic_harness_core.core.approvals import ApprovalManager
@@ -91,7 +91,7 @@ class Harness:
         """Approval requests: list, inspect, decide, expire, verify (H-13)."""
         self.commands = Commands(store, self.approvals)
         """Command records from the CLI or API: cancel, approve, reject (H-18, ADR-01)."""
-        self.reconciliations = Reconciliations(store, self.actions, self.secrets, self.commands)
+        self.reconciliations = Reconciliations(store, self.actions, self.secrets)
         """Reconcilers by action, for unknown outcomes (H-16)."""
         self.verifiers = Verifiers(store, self.actions, self.secrets)
         """Verifiers by action, and verification records (H-17)."""
@@ -133,7 +133,7 @@ class Harness:
             harness.register_agent(name=agent.name, description=agent.description,
                                    runtime=agent.runtime, enabled=agent.enabled)  # fmt: skip
         for approver in config.approvers:
-            harness.add_approver(approver.principal_id, approver.key_text)
+            harness.add_approver(approver)
         return harness
 
     def verifier(self, action: str) -> Callable[[Verifier], Verifier]:
@@ -175,10 +175,6 @@ class Harness:
         """Ask the action's reconciler what happened to an unknown outcome, and record it."""
         return await self.reconciliations.reconcile(execution_id, by=by)
 
-    async def reconcile_pending(self) -> list[Reconciled]:
-        """Apply pending `reconcile` commands (from the CLI) for actions with a reconciler."""
-        return await self.reconciliations.reconcile_pending()
-
     async def reconcile_all(self, *, agent: str | None = None) -> list[Reconciled]:
         """Reconcile every open unknown outcome that has a reconciler (of `agent`'s runs, if
         given). At startup: `harness.recover(agent=...)`, then `reconcile_all(agent=...)`."""
@@ -191,10 +187,9 @@ class Harness:
         action running in another live process looks the same as an interrupted one."""
         return self.gateway.recover(agent=agent)
 
-    def add_approver(self, principal_id: str, public_key: str) -> None:
-        """Register a human approver by their Ed25519 public key (ADR-06). Only registered
-        approvers' signed decisions are applied."""
-        self.approvals.add_approver(principal_id, public_key)
+    def add_approver(self, principal_id: str) -> None:
+        """Allow `principal_id` (a person, by name) to decide approvals (ADR-06)."""
+        self.approvals.add_approver(principal_id)
 
     def close(self) -> None:
         self.store.close()
@@ -295,8 +290,6 @@ class Harness:
         timeout_seconds: float | None = None,
         policy: str | None = None,
         enabled: bool = True,
-        idempotency: Literal["derived", "required"] = "derived",
-        max_retries: int = 0,
     ) -> Callable[[F], F]:
         """Decorator registering an async function as an action (see `core.actions`).
 
@@ -312,8 +305,6 @@ class Harness:
                 timeout_seconds=timeout_seconds,
                 policy=policy,
                 enabled=enabled,
-                idempotency=idempotency,
-                max_retries=max_retries,
             )
             return function
 
@@ -349,7 +340,6 @@ class Harness:
                     max_action_calls=_or(max_action_calls, defaults.max_action_calls),
                     max_executions=_or(max_executions, defaults.max_executions),
                     max_duration_seconds=_or(max_duration_seconds, defaults.max_duration_seconds),
-                    max_retries=defaults.max_retries,
                 )
             )
             record_event(tx, type=EventType.RUN_CREATED, run=run, actor=HARNESS_ACTOR)

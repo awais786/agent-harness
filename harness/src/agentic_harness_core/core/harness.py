@@ -32,6 +32,7 @@ from agentic_harness_core.core.gateway import ActionGateway, GatewayResult
 from agentic_harness_core.core.models import (
     HARNESS_ACTOR,
     Agent,
+    Budget,
     JsonObject,
     Policy,
     Principal,
@@ -193,8 +194,18 @@ class Harness:
 
     # --- runs ------------------------------------------------------------------------
 
-    def create_run(self, agent: str) -> Run:
-        """Create a run in CREATED for the named agent, recording `run.created`."""
+    def create_run(
+        self,
+        agent: str,
+        *,
+        max_action_calls: int | None = None,
+        max_executions: int | None = None,
+        max_duration_seconds: float | None = None,
+    ) -> Run:
+        """Create a run in CREATED for the named agent, recording `run.created`.
+
+        The limits (H-11) are enforced at the gateway; None means unlimited. Consumption is
+        counted either way, in the run's `Budget`."""
         with self.store.transaction() as tx:
             found = tx.agents.find(where={"name": agent})
             if not found:
@@ -203,13 +214,35 @@ class Harness:
                 raise AgentDisabledError(agent)
             run = Run(agent_id=found[0].id)
             tx.runs.insert(run)
+            tx.budgets.insert(
+                Budget(
+                    run_id=run.id,
+                    max_action_calls=max_action_calls,
+                    max_executions=max_executions,
+                    max_duration_seconds=max_duration_seconds,
+                )
+            )
             record_event(tx, type=EventType.RUN_CREATED, run=run, actor=HARNESS_ACTOR)
         return run
 
     @asynccontextmanager
-    async def run(self, *, agent: str) -> AsyncIterator["RunContext"]:
-        """Create and start a run; finish it when the block exits (see module docstring)."""
-        ctx = RunContext(self, self.create_run(agent), agent_name=agent)
+    async def run(
+        self,
+        *,
+        agent: str,
+        max_action_calls: int | None = None,
+        max_executions: int | None = None,
+        max_duration_seconds: float | None = None,
+    ) -> AsyncIterator["RunContext"]:
+        """Create and start a run; finish it when the block exits (see module docstring).
+        The limits are those of `create_run`."""
+        run = self.create_run(
+            agent,
+            max_action_calls=max_action_calls,
+            max_executions=max_executions,
+            max_duration_seconds=max_duration_seconds,
+        )
+        ctx = RunContext(self, run, agent_name=agent)
         ctx._transition(RunState.RUNNING)
         try:
             yield ctx
@@ -254,11 +287,16 @@ class RunContext:
 
     def complete(self, *, claimed_result: JsonObject | None = None) -> None:
         """Finish the run. `claimed_result` is the agent's own account: stored as a claim,
-        never as evidence (ADR-04)."""
+        never as evidence (ADR-04). If the run has already ended (its deadline passed, or it
+        was cancelled from elsewhere), this does nothing: the stored end state wins."""
+        if self._refresh_ended():
+            return
         self._transition(RunState.COMPLETED, actor=self._agent, claimed_result=claimed_result)
 
     def fail(self, reason: str) -> None:
-        """Finish the run as FAILED. `reason` is stored and shown: keep secrets out of it."""
+        """Finish the run as FAILED, unless it has already ended (see `complete`)."""
+        if self._refresh_ended():
+            return
         self._transition(RunState.FAILED, failure_reason=reason)
 
     def _transition(
@@ -287,8 +325,12 @@ class RunContext:
     def _finish_if_open(self, target: RunState, *, failure_reason: str | None = None) -> None:
         """Finish the run unless it has already ended, here or in another process
         (e.g. a cancel applied by the CLI): the stored state wins over this cached copy."""
+        if not self._refresh_ended():
+            self._transition(target, failure_reason=failure_reason)
+
+    def _refresh_ended(self) -> bool:
+        """Reload the run; True if it has already ended."""
         with self._harness.store.read() as tx:
             stored = tx.runs.get(id=self._run.id)
         self._run = stored or self._run  # runs are never deleted; keep the copy if so
-        if self._run.state not in TERMINAL_RUN_STATES:
-            self._transition(target, failure_reason=failure_reason)
+        return self._run.state in TERMINAL_RUN_STATES

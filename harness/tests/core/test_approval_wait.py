@@ -10,6 +10,9 @@ import asyncio
 import contextlib
 import json
 import sqlite3
+import subprocess
+import sys
+import textwrap
 import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -20,6 +23,7 @@ from agentic_harness_core.core.approvals import DecisionResult
 from agentic_harness_core.core.enums import (
     ActionState,
     ApprovalStatus,
+    CommandStatus,
     EventType,
     FailureCategory,
     RunState,
@@ -438,4 +442,114 @@ def test_run_ended_elsewhere_then_the_waiting_agent_is_cancelled(tmp_path: Path)
     assert run is not None and run.state is RunState.CANCELLED
     assert action_of(harness, seen["approval"]) == (ActionState.CANCELLED, None)
     assert sent == []
+    harness.close()
+
+
+# --- after a crash: approvals nobody waits for any more ----------------------------------
+
+CRASHING_WAITER = textwrap.dedent(
+    """
+    import asyncio, os, sys
+    from agentic_harness_core import Harness
+    from agentic_harness_core.core.models import ArgumentLimit, Policy
+
+    harness = Harness.sqlite(sys.argv[1])
+    harness.gateway.approval_poll_seconds = 0.01
+    harness.register_agent(name="payer")
+    harness.add_approver("alice")
+
+    @harness.action()
+    async def transfer(amount: int, to: str) -> dict:
+        return {"sent": amount}
+
+    harness.add_policy(Policy(name="payments", action="transfer",
+                              limits=(ArgumentLimit(argument="amount", max=100),)))
+
+    async def main():
+        async with harness.run(agent="payer") as run:
+            asyncio.create_task(run.call("transfer", {"amount": 500, "to": "ACME"}))
+            while not harness.approvals.pending():
+                await asyncio.sleep(0.01)
+            os._exit(17)  # the agent dies while its call waits for approval
+
+    asyncio.run(main())
+    """
+)
+
+
+def crash_while_waiting(tmp_path: Path) -> Path:
+    db = tmp_path / "h.db"
+    script = tmp_path / "agent.py"
+    script.write_text(CRASHING_WAITER)
+    done = subprocess.run([sys.executable, str(script), str(db)], check=False, timeout=60)  # noqa: S603 - our own script
+    assert done.returncode == 17
+    return db
+
+
+def test_recover_closes_an_approval_left_open_by_a_crash(tmp_path: Path) -> None:
+    db = crash_while_waiting(tmp_path)
+    harness, sent = build(db)
+    (approval,) = harness.approvals.pending()
+    late = harness.commands.decide(approval.id, "approve", "alice", apply=False)  # after the crash
+    other = harness.create_run("payer")
+    unrelated = harness.commands.cancel(other.id, HARNESS_ACTOR, apply=False)
+
+    assert harness.recover() == []  # nothing was executing
+    stored = harness.approvals.get(approval.id)
+    assert stored is not None and stored.status is ApprovalStatus.EXPIRED
+    with harness.store.read() as tx:
+        execution = tx.action_executions.get(id=approval.action_execution_id)
+        run = tx.runs.get(id=approval.run_id)
+    assert execution is not None and execution.state is ActionState.EXPIRED
+    assert execution.failure_category is FailureCategory.APPROVAL_EXPIRED
+    assert execution.failure_message == "the agent stopped while waiting for this approval"
+    assert run is not None and run.state is RunState.FAILED
+    assert run.failure_reason == "the agent stopped while waiting for an approval"
+    command = harness.commands.get(late.id)
+    assert command is not None and command.status is CommandStatus.REJECTED
+    assert command.rejection_reason == "approval is already EXPIRED"
+    still = harness.commands.get(unrelated.id)
+    assert still is not None and still.status is CommandStatus.PENDING  # not recover's business
+    assert harness.approvals.pending() == []
+    assert sent == []  # never executed after the restart
+    harness.recover()  # idempotent
+    harness.close()
+
+
+def test_recover_can_be_limited_to_one_agent_for_approvals(tmp_path: Path) -> None:
+    db = crash_while_waiting(tmp_path)
+    harness, _ = build(db)
+    harness.recover(agent="other")
+    assert len(harness.approvals.pending()) == 1
+    harness.recover(agent="payer")
+    assert harness.approvals.pending() == []
+    harness.close()
+
+
+def test_recover_leaves_this_process_s_waiting_calls_alone(tmp_path: Path) -> None:
+    harness, sent = build(tmp_path / "h.db")
+
+    def recover_then_approve(harness: Harness, approval: Approval, run: RunContext) -> None:
+        harness.recover()
+        assert harness.approvals.get(approval.id).status is ApprovalStatus.PENDING  # type: ignore[union-attr]
+        approve(harness, approval, run)
+
+    result, _, run_state = scenario(harness, recover_then_approve)
+    assert result.status is GatewayStatus.SUCCEEDED
+    assert run_state is RunState.RUNNING
+    assert sent == [500]
+    harness.close()
+
+
+def test_recover_leaves_approvals_nobody_was_blocked_on(tmp_path: Path) -> None:
+    harness, _ = build(tmp_path / "h.db")
+    harness.gateway.wait_for_approval = False  # the call returned at once; the run went on
+
+    async def main() -> None:
+        async with harness.run(agent="payer") as run:
+            await run.call("transfer", BIG)
+
+    asyncio.run(main())
+    harness.recover()
+    assert len(harness.approvals.pending()) == 1
     harness.close()

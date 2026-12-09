@@ -48,6 +48,7 @@ from agentic_harness_core.core.enums import (
     FailureCategory,
     PolicyOutcome,
     RunState,
+    VerificationStatus,
 )
 from agentic_harness_core.core.errors import ActionInputError, ActionNotFoundError
 from agentic_harness_core.core.events import record_event
@@ -62,12 +63,14 @@ from agentic_harness_core.core.models import (
     Principal,
     Run,
     SensitiveArguments,
+    Verification,
 )
 from agentic_harness_core.core.policy import PolicyEvaluator, PolicyVerdict
 from agentic_harness_core.core.reconciliation import UNKNOWN_STATES, Reconciliations
 from agentic_harness_core.core.redaction import SecretValues, scrub_object, scrub_text
 from agentic_harness_core.core.runs import transition_run
 from agentic_harness_core.core.storage import Store, Transaction
+from agentic_harness_core.core.verification import Verifiers
 
 __all__ = [
     "ActionGateway",
@@ -120,6 +123,8 @@ class GatewayResult(BaseModel):
     """The call's key (ADR-08): pass it back as `idempotency_key` to repeat the call safely."""
     duplicate: bool = False
     """True if an earlier call with the same key answered this one: nothing ran again."""
+    verification: VerificationStatus | None = None
+    """The latest check of the system of record (H-17); None if the action has no verifier."""
 
 
 _CURRENT_KEY: ContextVar[str | None] = ContextVar("idempotency_key", default=None)
@@ -176,6 +181,7 @@ class ActionGateway:
         approvals: ApprovalManager | None = None,
         commands: Commands | None = None,
         reconciliations: Reconciliations | None = None,
+        verifiers: Verifiers | None = None,
     ) -> None:
         self._store = store
         self._registry = registry
@@ -184,6 +190,9 @@ class ActionGateway:
         self._approvals = approvals if approvals is not None else ApprovalManager(store)
         self._commands = commands if commands is not None else Commands(store, self._approvals)
         self._in_flight: set[str] = set()  # executions this process is running right now
+        self._verifiers = (
+            verifiers if verifiers is not None else Verifiers(store, registry, self._secrets)
+        )
         self._reconciliations = (
             reconciliations
             if reconciliations is not None
@@ -645,6 +654,9 @@ class ActionGateway:
                 "returned the stored result",
                 existing.result,
             )
+            checks = tx.verifications.find(
+                where={"action_execution_id": existing.id}, order_by="checked_at"
+            )
         else:
             if state is ActionState.FAILED:
                 status, category = GatewayStatus.FAILED, existing.failure_category
@@ -677,10 +689,13 @@ class ActionGateway:
         record_event(tx, type=EventType.ACTION_REQUESTED, run=run, actor=HARNESS_ACTOR,
                      action_execution_id=existing.id if same_run else None,
                      payload=payload)  # fmt: skip
-        return GatewayResult(
+        answer = GatewayResult(
             status=status, action=name, action_execution_id=existing.id, result=result,
             error=error, idempotency_key=existing.idempotency_key, duplicate=True,
         )  # fmt: skip
+        if state is ActionState.SUCCEEDED and checks:
+            return _with_verification(answer, checks[-1])
+        return answer
 
     def recover(self, *, agent: str | None = None) -> list[ActionExecution]:
         """See `Harness.recover`."""
@@ -772,12 +787,17 @@ class ActionGateway:
                 tx, execution, ActionState.SUCCEEDED, run=run, actor=HARNESS_ACTOR,
                 result=result,
             )  # fmt: skip
-        return GatewayResult(
+        answer = GatewayResult(
             status=GatewayStatus.SUCCEEDED,
             action=execution.action_name,
             action_execution_id=execution.id,
             result=result,
         )
+        if not self._verifiers.has(execution.action_name):
+            return answer
+        record = await self._verifiers.verify(execution.id)  # FR-10: before answering
+        assert record is not None  # it has a verifier  # noqa: S101
+        return _with_verification(answer, record)
 
     def _finish(
         self,
@@ -803,6 +823,18 @@ class ActionGateway:
             action_execution_id=execution.id,
             error=GatewayError(category=category, message=message),
         )
+
+
+def _with_verification(answer: GatewayResult, record: Verification) -> GatewayResult:
+    """A succeeded call's answer, given its latest verification: a failed check makes the
+    call failed (category verification); the action's result stays, as a claim."""
+    if record.status is VerificationStatus.FAILED:
+        message = f"it ran, but verification failed: {record.reason}"
+        error = GatewayError(category=FailureCategory.VERIFICATION, message=message)
+        return answer.model_copy(
+            update={"status": GatewayStatus.FAILED, "error": error, "verification": record.status}
+        )
+    return answer.model_copy(update={"verification": record.status})
 
 
 def _attempts(tx: Transaction, action: str, key: str) -> list[ActionExecution]:

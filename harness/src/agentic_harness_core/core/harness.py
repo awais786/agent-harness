@@ -28,7 +28,7 @@ from agentic_harness_core.core.config import (
     load_config,
     storage_path,
 )
-from agentic_harness_core.core.enums import ActorKind, EventType, RunState
+from agentic_harness_core.core.enums import ActorKind, DisplayStatus, EventType, RunState
 from agentic_harness_core.core.errors import (
     AgentDisabledError,
     AgentNotFoundError,
@@ -46,6 +46,7 @@ from agentic_harness_core.core.models import (
     Policy,
     Principal,
     Run,
+    Verification,
 )
 from agentic_harness_core.core.policy import PolicyCheck, PolicyEngine, PolicyEvaluator
 from agentic_harness_core.core.reconciliation import Reconciled, Reconciler, Reconciliations
@@ -56,7 +57,9 @@ from agentic_harness_core.core.redaction import (
     scrub_text,
 )
 from agentic_harness_core.core.runs import TERMINAL_RUN_STATES, transition_run
+from agentic_harness_core.core.status import display_status
 from agentic_harness_core.core.storage import Store
+from agentic_harness_core.core.verification import Verifier, Verifiers
 
 __all__ = ["HARNESS_ACTOR", "Harness", "RunContext"]
 
@@ -90,9 +93,11 @@ class Harness:
         """Command records from the CLI or API: cancel, approve, reject (H-18, ADR-01)."""
         self.reconciliations = Reconciliations(store, self.actions, self.secrets, self.commands)
         """Reconcilers by action, for unknown outcomes (H-16)."""
+        self.verifiers = Verifiers(store, self.actions, self.secrets)
+        """Verifiers by action, and verification records (H-17)."""
         self.gateway = ActionGateway(
             store, self.actions, self.policy, self.secrets, self.approvals, self.commands,
-            self.reconciliations,
+            self.reconciliations, self.verifiers,
         )  # fmt: skip
 
     @classmethod
@@ -130,6 +135,32 @@ class Harness:
         for approver in config.approvers:
             harness.add_approver(approver.principal_id, approver.key_text)
         return harness
+
+    def verifier(self, action: str) -> Callable[[Verifier], Verifier]:
+        """Decorator registering the verifier of `action` (see `core.verification`)."""
+
+        def decorator(function: Verifier) -> Verifier:
+            self.verifiers.register(action, function)
+            return function
+
+        return decorator
+
+    async def verify(self, execution_id: str) -> Verification | None:
+        """Check a succeeded action against the system of record again (None: no verifier)."""
+        return await self.verifiers.verify(execution_id)
+
+    def verifications(self, execution_id: str) -> list[Verification]:
+        """Every check of an action, oldest first; the latest counts."""
+        return self.verifiers.records(execution_id)
+
+    def display_status(self, execution_id: str) -> DisplayStatus:
+        """What people see for an action (ADR-04): verified, executed, failed, unknown..."""
+        with self.store.read() as tx:
+            execution = tx.action_executions.get(id=execution_id)
+        if execution is None:
+            raise HarnessError(f"unknown action execution {execution_id!r}")
+        latest = self.verifiers.latest(execution_id)
+        return display_status(execution.state, latest.status if latest else None)
 
     def reconciler(self, action: str) -> Callable[[Reconciler], Reconciler]:
         """Decorator registering the reconciler of `action` (see `core.reconciliation`)."""

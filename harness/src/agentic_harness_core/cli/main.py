@@ -405,15 +405,17 @@ def runs_cancel(ctx: typer.Context, run_id: str) -> None:
 
 @actions_app.command("list")
 def actions_list(ctx: typer.Context, run_id: str) -> None:
-    """List a run's actions (arguments redacted)."""
+    """List a run's actions (arguments redacted). STATUS is ADR-04's: verified, executed,
+    failed, unknown, waiting, blocked or cancelled."""
     with _open(ctx) as harness:
         run = _one("run", _runs(harness), run_id)
         with harness.store.read() as tx:
             executions = tx.action_executions.find(where={"run_id": run.id}, order_by="created_at")
+        statuses = {e.id: harness.display_status(e.id).value for e in executions}
     _table(
-        [[_short(e.id), str(e.step_seq), e.action_name, _state(e.state),
+        [[_short(e.id), str(e.step_seq), e.action_name, statuses[e.id], _state(e.state),
           _json(e.redacted_arguments), e.failure_message or ""] for e in executions],
-        ["ID", "STEP", "ACTION", "STATE", "ARGUMENTS", "REASON"],
+        ["ID", "STEP", "ACTION", "STATUS", "STATE", "ARGUMENTS", "REASON"],
     )  # fmt: skip
 
 

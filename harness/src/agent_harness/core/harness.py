@@ -20,11 +20,16 @@ from typing import Self
 
 from agent_harness.core.actions import ActionFunction, ActionRegistry
 from agent_harness.core.enums import ActorKind, EventType, RunState
-from agent_harness.core.errors import AgentDisabledError, AgentNotFoundError
+from agent_harness.core.errors import (
+    AgentDisabledError,
+    AgentNotFoundError,
+    HarnessError,
+    PolicyConfigurationError,
+)
 from agent_harness.core.events import record_event
 from agent_harness.core.gateway import ActionGateway, GatewayResult
-from agent_harness.core.models import HARNESS_ACTOR, Agent, JsonObject, Principal, Run
-from agent_harness.core.policy import DENY_ALL, PolicyEvaluator
+from agent_harness.core.models import HARNESS_ACTOR, Agent, JsonObject, Policy, Principal, Run
+from agent_harness.core.policy import PolicyCheck, PolicyEngine, PolicyEvaluator
 from agent_harness.core.runs import TERMINAL_RUN_STATES, transition_run
 from agent_harness.core.storage import Store
 
@@ -35,11 +40,11 @@ class Harness:
     """Execution-control layer for one project's agents, backed by a `Store`."""
 
     def __init__(self, store: Store, *, policy: PolicyEvaluator | None = None) -> None:
-        """`policy` decides every action call. Without one, every call is denied (fail
-        closed) until a policy is configured."""
+        """`policy` decides every action call. By default it is a `PolicyEngine` configured
+        with `add_policy`; until a policy covers an action, calls to it are denied."""
         self.store = store
         self.actions = ActionRegistry(store)
-        self.policy = policy or DENY_ALL
+        self.policy: PolicyEvaluator = policy or PolicyEngine()
         self.gateway = ActionGateway(store, self.actions, self.policy)
 
     @classmethod
@@ -51,6 +56,30 @@ class Harness:
 
     def close(self) -> None:
         self.store.close()
+
+    # --- policies ------------------------------------------------------------------
+
+    def add_policy(self, policy: Policy, *, check: PolicyCheck | None = None) -> None:
+        """Configure a policy on the default `PolicyEngine` and record it in the store.
+
+        A stored policy with the same name and version must be identical: change the version
+        when the rules change, so recorded decisions and approvals stay traceable. A `check`
+        function isn't stored; bump the version when you change it too.
+        """
+        engine = self.policy
+        if not isinstance(engine, PolicyEngine):
+            raise HarnessError("add_policy needs the default PolicyEngine, not a custom evaluator")
+        if policy.name in engine:
+            raise PolicyConfigurationError(f"policy {policy.name!r} is already configured")
+        with self.store.transaction() as tx:
+            stored = tx.policies.get(name=policy.name, version=policy.version)
+            if stored is None:
+                tx.policies.insert(policy)
+            elif stored != policy:
+                raise PolicyConfigurationError(
+                    f"policy {policy.name!r} v{policy.version} changed: bump its version"
+                )
+        engine.add(policy, check=check)
 
     # --- agents --------------------------------------------------------------------
 

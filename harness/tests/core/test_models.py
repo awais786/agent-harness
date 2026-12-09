@@ -24,6 +24,7 @@ from agent_harness.core.models import (
     ActionExecution,
     Agent,
     Approval,
+    ArgumentLimit,
     Budget,
     Command,
     ExecutionEvent,
@@ -285,7 +286,7 @@ def test_run_defaults_and_claimed_result() -> None:
 
 def test_policy_and_decision() -> None:
     policy = Policy(name="money_transfer", action="transfer_money", approval_required=True,
-                    rules={"max_amount": 1000})  # fmt: skip
+                    limits=(ArgumentLimit(argument="amount", max=1000),))  # fmt: skip
     decision = PolicyDecision(
         action_execution_id=new_id(),
         policy_name=policy.name,

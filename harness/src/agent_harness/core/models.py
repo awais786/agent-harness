@@ -13,6 +13,7 @@ These models describe shape and local invariants. Lifecycle rules (allowed trans
 single-use approvals, budget enforcement) belong to the services that use them.
 """
 
+import re
 import uuid
 from datetime import UTC, datetime
 from typing import Annotated, Literal, Self
@@ -51,6 +52,7 @@ __all__ = [
     "ActionExecution",
     "Agent",
     "Approval",
+    "ArgumentLimit",
     "Budget",
     "Command",
     "ExecutionEvent",
@@ -232,19 +234,69 @@ class SensitiveArguments(_Model):
 # --- policy --------------------------------------------------------------------
 
 
-class Policy(_Model):
-    """A deterministic policy (FR-04). Evaluation logic arrives with the policy engine (H-09).
+class ArgumentLimit(_Model):
+    """A numeric bound on one argument. Outside it, the call gets `exceeded`.
 
-    `action` is None for a policy that is attached to actions by name (`@harness.action(
-    policy=...)`) rather than bound to one action. `version` is recorded on every decision
-    and is part of the approval binding hash.
+    A value that is missing or not a number (booleans included) is always a DENY.
+    """
+
+    argument: Name
+    min: float | None = None
+    max: float | None = None
+    exceeded: Literal[PolicyOutcome.DENY, PolicyOutcome.REQUIRE_APPROVAL] = (
+        PolicyOutcome.REQUIRE_APPROVAL
+    )
+
+    @model_validator(mode="after")
+    def _bounds(self) -> Self:
+        if self.min is None and self.max is None:
+            raise ValueError("a limit needs min, max or both")
+        if self.min is not None and self.max is not None and self.min > self.max:
+            raise ValueError("min is greater than max")
+        return self
+
+
+class Policy(_Model):
+    """A deterministic policy (FR-04), evaluated by the policy engine.
+
+    It applies to the action named `action`, and to any action registered with
+    `@harness.action(policy=<name>)`, for every agent unless `applies_to_agents` limits it
+    to some agents (by name): for any other agent it is skipped, which allows per-agent
+    rules. Its checks, in order of strictness:
+
+    - `agents`: only these agents (by name) may make the call, otherwise DENY.
+    - `allowed_values` / `patterns`: an argument must be one of the values / fully match the
+      regular expression, otherwise DENY.
+    - `limits`: numeric bounds, outside which the call is denied or needs approval.
+    - `deny` / `approval_required`: the outcome when every check passes (default ALLOW).
+
+    `version` is recorded on every decision and is part of the approval binding hash: bump it
+    whenever the policy changes. `description`, if given, is the reason recorded (and shown to
+    the agent) when the policy denies or needs approval.
     """
 
     name: Name
     version: PositiveInt = 1
+    description: str = ""
     action: Name | None = None
+    applies_to_agents: frozenset[Name] | None = None
+    deny: bool = False
     approval_required: bool = False
-    rules: JsonObject = Field(default_factory=dict)
+    agents: frozenset[Name] | None = None
+    allowed_values: dict[Name, tuple[JsonValue, ...]] = Field(default_factory=dict)
+    patterns: dict[Name, str] = Field(default_factory=dict)
+    limits: tuple[ArgumentLimit, ...] = ()
+
+    @model_validator(mode="after")
+    def _consistent(self) -> Self:
+        if self.deny and self.approval_required:
+            raise ValueError("a policy can't both deny and require approval")
+        for argument, pattern in self.patterns.items():
+            try:
+                re.compile(pattern)
+            except re.error as exc:
+                raise ValueError(f"invalid pattern for {argument!r}: {exc}") from None
+        return self
 
 
 class PolicyDecision(_Model):

@@ -160,8 +160,11 @@ Deterministic, no LLM. Decisions: `ALLOW`, `DENY`, `REQUIRE_APPROVAL`.
 - v0.1: policies defined in Python. Declarative YAML policies are deferred.
 
 ```python
-Policy(name="money_transfer", action="transfer_money",
-       approval="required", rules={"max_amount": 1000})
+harness.add_policy(Policy(
+    name="money_transfer", action="transfer_money",
+    limits=(ArgumentLimit(argument="amount", max=1000),),  # above: REQUIRE_APPROVAL
+))
+harness.add_policy(Policy(name="no_closing", action="close_account", deny=True))
 ```
 
 ### FR-05 Human approval

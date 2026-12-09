@@ -29,6 +29,10 @@ class ActionRegistrationError(HarnessError):
     """An action can't be registered: bad signature, duplicate name or version conflict."""
 
 
+class PolicyConfigurationError(HarnessError):
+    """A policy can't be added: duplicate name, or changed without a version bump."""
+
+
 class ActionInputError(HarnessError):
     """The arguments don't match the action's input schema.
 

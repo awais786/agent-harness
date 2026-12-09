@@ -14,4 +14,4 @@ Python execution-control layer for AI agents (Part 1) + React dashboard (Part 2)
 - harness/src/agent_harness/core must not import anthropic, openai, mcp, fastapi or any agent framework.
 - Security-sensitive code (gateway, policy, approvals, idempotency, redaction, auth) needs tests written first and human review.
 - Never log secret values; use redacted fields.
-- Python 3.12+, uv, pytest, ruff, mypy strict for core.
+  - Python 3.12+, uv, pytest, ruff, mypy strict for core.

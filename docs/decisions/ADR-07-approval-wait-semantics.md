@@ -1,6 +1,6 @@
 # ADR-07: Approval wait semantics
 
-**Status:** Accepted
+**Status:** Accepted, amended 2026-12-10 (connector list matches what is built)
 **Date:** 2026-12-09
 
 **Decision.** v0.1 ships one mode, **block**:

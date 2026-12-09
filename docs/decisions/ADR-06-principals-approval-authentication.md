@@ -15,7 +15,7 @@
 - **API (v0.3):** authenticated sessions with roles viewer, approver and operator.
 - **v0.1 limits, stated plainly:**
   - The real boundary is OS user or container separation. An agent that runs as the approver's OS user, or can write the database or the config, can approve its own requests.
-  - Run the agent as a different OS user (or in a container) from the approvers, and keep the config and database out of its write access.
+  - Run the agent as a different OS user (or in a container) from the approvers, and keep the config and database out of its reach, read and write: the database holds plain sensitive arguments (ADR-05). Make the database file readable only by the approvers' account.
 
 **Why the amendment.** The original decision added Ed25519-signed decisions so that a direct database edit would be detectable. In practice it made setup much heavier (key pairs, key files, public keys in config, a crypto dependency) while the original ADR already stated that OS separation remains the real boundary. For a single-team v0.1 the cost outweighed the benefit. Signing can return with the API (v0.3) if multi-user deployments need it.
 

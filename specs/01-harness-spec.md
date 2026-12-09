@@ -115,7 +115,7 @@ Rule (ADR-01): the CLI and API never call into the agent process. They write **c
 
 The Action Gateway is the enforcement boundary. A decorator is not a security boundary: the agent must receive only gateway-controlled interfaces (MCP tools or dispatched tool calls), never the underlying functions.
 
-The agent must not be able to modify policies, forge approvals, or approve its own actions. In v0.1 this assumes the agent runs as a different OS user (or in a container) from the approvers, with no write access to the harness config or data directory (ADR-06). This limit is documented, not hidden.
+The agent must not be able to modify policies, forge approvals, or approve its own actions. In v0.1 this assumes the agent runs as a different OS user (or in a container) from the approvers, with no read or write access to the harness config or data directory: the database holds plain sensitive arguments (ADR-05, ADR-06). This limit is documented, not hidden.
 
 ## 7. Functional requirements
 
@@ -253,7 +253,8 @@ agent-harness agents list | inspect <name>
 agent-harness runs list | inspect <run-id>
 agent-harness runs cancel <run-id>            # writes a command record
 agent-harness actions list <run-id>
-agent-harness approvals list | inspect <id> | approve <id> | reject <id>   # decides as the OS user
+agent-harness approvals list | inspect <id>
+agent-harness approvals approve <id> | reject <id>   # decides as the OS user
 agent-harness eval run                        # planned
 agent-harness serve                           # planned; requires [server] extra
 ```
@@ -382,12 +383,12 @@ Scenario 14 must prove the operation is never resubmitted without reconciliation
 - [x] Runs start and finish; history survives restart.
 - [x] Only registered, enabled actions execute, and only through the gateway.
 - [x] Denied actions never execute; approval-required actions never execute before a valid approval.
-- [x] Approvals can't be reused, applied to modified arguments, or decided by the agent.
+- [x] Approvals can't be reused, applied to modified arguments, or decided by the agent, given the OS-user separation in §6.4.
 - [x] Duplicates handled safely; write-ahead rule holds across a crash.
 - [x] Uncertain outcomes preserved for reconciliation, never blindly retried.
 - [x] Budgets enforced on governed actions.
 - [x] Events queryable by run with per-run sequence numbers and actors.
-- [x] Secret values never appear in events, logs or CLI output.
+- [x] Secret values never appear in events, logs or CLI output, except the approval inspect view and approve/reject prompt, which show the plain arguments on purpose (ADR-05).
 - [ ] One Claude and one non-Claude agent run end-to-end through the gateway.
 - [ ] All reliability scenarios pass in CI.
 

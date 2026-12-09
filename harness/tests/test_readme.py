@@ -108,3 +108,52 @@ def test_readme_example_rules_are_valid(tmp_path: Path) -> None:
         harness = Harness.sqlite(tmp_path / f"rules{i}.db")
         exec(code, {"harness": harness})  # noqa: S102 - code from our own README
         harness.close()
+
+
+APPROVAL_MARKER = "<!-- approval example: tested by harness/tests/test_readme.py -->"
+CLI = "from agentic_harness_core.cli import main; main()"
+
+
+def _approval_example(tmp_path: Path, decision: str) -> str:
+    """Run the README's approval example: the agent waits; we decide from the real CLI."""
+    import getpass
+    import time
+
+    from agentic_harness_core import Harness
+
+    blocks = blocks_after(APPROVAL_MARKER)[0]
+    (yaml_lang, yaml_text), (py_lang, code) = blocks[0], blocks[1]
+    assert (yaml_lang, py_lang) == ("yaml", "python")
+    (tmp_path / "harness.yaml").write_text(yaml_text.replace("your-login", getpass.getuser()))
+    (tmp_path / "payments.py").write_text(code)
+    agent = subprocess.Popen(
+        [sys.executable, "payments.py"], cwd=tmp_path, stdout=subprocess.PIPE, text=True
+    )
+    try:
+        harness = Harness.from_config(tmp_path / "harness.yaml")
+        deadline = time.monotonic() + 30
+        while not harness.approvals.pending():
+            assert time.monotonic() < deadline, "the agent never asked for approval"
+            time.sleep(0.05)
+        (approval,) = harness.approvals.pending()
+        harness.close()
+        decided = subprocess.run(  # noqa: S603 - fixed interpreter, our own CLI
+            [sys.executable, "-c", CLI, "approvals", decision, approval.id[:8], "--yes"],
+            cwd=tmp_path, capture_output=True, text=True, timeout=60,
+        )  # fmt: skip
+        assert decided.returncode == 0, decided.stdout + decided.stderr
+        out, _ = agent.communicate(timeout=60)
+    finally:
+        agent.kill()
+    assert agent.returncode == 0
+    return out
+
+
+def test_readme_approval_example_runs_once_approved(tmp_path: Path) -> None:
+    out = _approval_example(tmp_path, "approve")
+    assert "succeeded {'sent': 500, 'to': 'ACME'}" in out
+
+
+def test_readme_approval_example_sends_nothing_when_rejected(tmp_path: Path) -> None:
+    out = _approval_example(tmp_path, "reject")
+    assert "rejected" in out and "'sent'" not in out

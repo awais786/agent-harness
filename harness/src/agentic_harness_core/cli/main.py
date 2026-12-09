@@ -7,6 +7,7 @@
     agent-harness runs list | inspect ID | cancel ID
     agent-harness actions list RUN
     agent-harness approvals list | inspect ID | approve ID | reject ID
+    agent-harness reconcile ACTION           ask the agent to settle an unknown outcome
 
 IDs can be shortened to any unique prefix (lists show the first 8 characters).
 
@@ -59,6 +60,7 @@ from agentic_harness_core.core.enums import (
 from agentic_harness_core.core.errors import HarnessError
 from agentic_harness_core.core.harness import Harness
 from agentic_harness_core.core.models import Approval, Principal, Run
+from agentic_harness_core.core.reconciliation import UNKNOWN_STATES
 
 __all__ = ["app", "main"]
 
@@ -409,10 +411,30 @@ def actions_list(ctx: typer.Context, run_id: str) -> None:
         with harness.store.read() as tx:
             executions = tx.action_executions.find(where={"run_id": run.id}, order_by="created_at")
     _table(
-        [[str(e.step_seq), e.action_name, _state(e.state), _json(e.redacted_arguments),
-          e.failure_message or ""] for e in executions],
-        ["STEP", "ACTION", "STATE", "ARGUMENTS", "REASON"],
+        [[_short(e.id), str(e.step_seq), e.action_name, _state(e.state),
+          _json(e.redacted_arguments), e.failure_message or ""] for e in executions],
+        ["ID", "STEP", "ACTION", "STATE", "ARGUMENTS", "REASON"],
     )  # fmt: skip
+
+
+@app.command()
+def reconcile(ctx: typer.Context, action_id: str) -> None:
+    """Ask for an action with an unknown outcome to be reconciled. The agent's process (which
+    holds the reconciler) applies it at its next governed call or at startup."""
+    principal = Principal(kind=ActorKind.HUMAN, id=_principal(None), channel=Channel.CLI)
+    with _open(ctx) as harness:
+        with harness.store.read() as tx:
+            executions = [
+                e
+                for state in UNKNOWN_STATES
+                for e in tx.action_executions.find(where={"state": state})
+            ]
+        execution = _one("action with an unknown outcome", executions, action_id)
+        harness.commands.reconcile(execution.id, principal)
+    typer.echo(
+        f"reconciliation of {execution.action_name} {_short(execution.id)} requested: the agent "
+        "applies it at its next action or at startup (harness.reconcile_all)"
+    )
 
 
 # --- approvals ------------------------------------------------------------------------------

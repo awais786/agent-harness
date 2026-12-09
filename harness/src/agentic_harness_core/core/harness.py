@@ -48,6 +48,7 @@ from agentic_harness_core.core.models import (
     Run,
 )
 from agentic_harness_core.core.policy import PolicyCheck, PolicyEngine, PolicyEvaluator
+from agentic_harness_core.core.reconciliation import Reconciled, Reconciler, Reconciliations
 from agentic_harness_core.core.redaction import (
     SecretFilter,
     SecretValues,
@@ -87,9 +88,12 @@ class Harness:
         """Approval requests: list, inspect, decide, expire, verify (H-13)."""
         self.commands = Commands(store, self.approvals)
         """Command records from the CLI or API: cancel, approve, reject (H-18, ADR-01)."""
+        self.reconciliations = Reconciliations(store, self.actions, self.secrets, self.commands)
+        """Reconcilers by action, for unknown outcomes (H-16)."""
         self.gateway = ActionGateway(
-            store, self.actions, self.policy, self.secrets, self.approvals, self.commands
-        )
+            store, self.actions, self.policy, self.secrets, self.approvals, self.commands,
+            self.reconciliations,
+        )  # fmt: skip
 
     @classmethod
     def sqlite(
@@ -126,6 +130,28 @@ class Harness:
         for approver in config.approvers:
             harness.add_approver(approver.principal_id, approver.key_text)
         return harness
+
+    def reconciler(self, action: str) -> Callable[[Reconciler], Reconciler]:
+        """Decorator registering the reconciler of `action` (see `core.reconciliation`)."""
+
+        def decorator(function: Reconciler) -> Reconciler:
+            self.reconciliations.register(action, function)
+            return function
+
+        return decorator
+
+    async def reconcile(self, execution_id: str, *, by: Principal | None = None) -> Reconciled:
+        """Ask the action's reconciler what happened to an unknown outcome, and record it."""
+        return await self.reconciliations.reconcile(execution_id, by=by)
+
+    async def reconcile_pending(self) -> list[Reconciled]:
+        """Apply pending `reconcile` commands (from the CLI) for actions with a reconciler."""
+        return await self.reconciliations.reconcile_pending()
+
+    async def reconcile_all(self, *, agent: str | None = None) -> list[Reconciled]:
+        """Reconcile every open unknown outcome that has a reconciler (of `agent`'s runs, if
+        given). At startup: `harness.recover(agent=...)`, then `reconcile_all(agent=...)`."""
+        return await self.reconciliations.reconcile_all(agent=agent)
 
     def recover(self, *, agent: str | None = None) -> list[ActionExecution]:
         """After a crash: mark actions left EXECUTING (of `agent`'s runs, if given) as
@@ -239,6 +265,7 @@ class Harness:
         policy: str | None = None,
         enabled: bool = True,
         idempotency: Literal["derived", "required"] = "derived",
+        max_retries: int = 0,
     ) -> Callable[[F], F]:
         """Decorator registering an async function as an action (see `core.actions`).
 
@@ -255,6 +282,7 @@ class Harness:
                 policy=policy,
                 enabled=enabled,
                 idempotency=idempotency,
+                max_retries=max_retries,
             )
             return function
 

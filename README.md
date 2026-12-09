@@ -28,6 +28,7 @@ It works with any model or agent runtime: OpenAI, Claude, local models, your own
 - [Approvals](#approvals)
 - [Budgets](#budgets)
 - [Duplicate protection](#duplicate-protection)
+- [Unknown outcomes and reconciliation](#unknown-outcomes-and-reconciliation)
 - [Config file](#config-file)
 - [Connecting an AI model](#connecting-an-ai-model)
 - [Evidence: what is stored](#evidence-what-is-stored)
@@ -583,7 +584,54 @@ harness.recover(agent="payments-bot")   # -> the actions that were cut off
 
 Those actions become `requires_reconciliation`, and their runs `recovery_required`. They are never resent. Call it only when no other process is running that agent: an action running elsewhere looks the same as one that was cut off.
 
-**Limit:** this guarantees the harness doesn't send a call twice. Whether the outside system did the work once is a separate question. Pass the key on with `current_idempotency_key()` where the service supports it, and settle unknown outcomes by checking that system (reconciliation, [#25](../../issues/25)).
+**Limit:** this guarantees the harness doesn't send a call twice. Whether the outside system did the work once is a separate question. Pass the key on with `current_idempotency_key()` where the service supports it, and settle unknown outcomes by checking that system ([below](#unknown-outcomes-and-reconciliation)).
+
+## Unknown outcomes and reconciliation
+
+A timeout after the request was sent means **nobody knows** whether it happened. The action becomes `outcome_unknown`, and the harness never sends it again blindly. **In that run, the same action is refused until the outcome is settled.** So a model that sees a timeout and simply tries again can't pay twice.
+
+You settle it with a **reconciler**: a function that asks the real system what happened.
+
+```python
+from agentic_harness_core import Reconciliation, ReconcileRequest
+
+@harness.reconciler("transfer")
+async def find_transfer(request: ReconcileRequest) -> Reconciliation:
+    found = await bank.lookup(reference=request.idempotency_key)
+    if found is None:
+        return Reconciliation.not_found("no transfer with this reference")
+    return Reconciliation.succeeded({"reference": found.id})
+```
+
+| The reconciler says | The action becomes |
+|---|---|
+| `succeeded(result)` | `succeeded`; later duplicates get this result |
+| `not_found(reason)` | `failed` (definite) |
+| `unknown(reason)`, raises, or returns something else | `requires_reconciliation`: still blocked; try again later |
+
+Ways to run it:
+
+```python
+await harness.reconcile(execution_id)        # one action
+harness.recover(agent="payments-bot")        # at startup: actions cut off by a crash...
+await harness.reconcile_all(agent="payments-bot")   # ...then settle everything open
+```
+
+```bash
+agent-harness actions list 3513cd9f          # shows each action's ID and state
+agent-harness reconcile 9f2c41d0             # the agent applies it at its next action, or at startup
+```
+
+A run cut off by a crash becomes `failed` once all its actions are settled. Its conversation is never replayed.
+
+**Retries** happen only after a **definite** failure, never after an unknown outcome:
+
+```python
+@harness.action(max_retries=2)
+async def transfer(amount: int, to: str) -> dict: ...
+```
+
+A repeat with the same application key may then run again, up to 2 more times. Each retry is a new attempt with its own key (`invoice-42#2`, `invoice-42#3`), so the external system sees a fresh request. Retries also count against the run's `max_retries` budget (config `execution.max_retries`).
 
 ## Config file
 

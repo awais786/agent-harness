@@ -334,7 +334,16 @@ def test_unknown_approval(project: Path) -> None:
 def test_help_lists_every_command(project: Path) -> None:
     code, out = cli("--help")
     assert code == 0
-    for command in ("init", "config", "keys", "agents", "runs", "actions", "approvals"):
+    for command in (
+        "init",
+        "config",
+        "keys",
+        "agents",
+        "runs",
+        "actions",
+        "approvals",
+        "reconcile",
+    ):
         assert command in out
 
 
@@ -412,3 +421,38 @@ def test_a_key_file_without_the_private_prefix_is_refused(project: Path) -> None
     code, out = cli("approvals", "approve", approval_id, "--yes")
     assert code == 1 and "not an agent-harness private key" in out
     harness.close()
+
+
+def test_reconcile_requests_a_reconciliation(project: Path) -> None:
+    from agentic_harness_core.core.enums import CommandType
+
+    harness, _ = agent(configure(project))
+
+    @harness.action(timeout_seconds=0.05)
+    async def slow_refund(amount: int) -> dict[str, object]:
+        """Never answers in time."""
+        await asyncio.sleep(10)
+        return {}
+
+    harness.add_policy(Policy(name="refunds", action="slow_refund"))
+
+    async def main() -> str:
+        async with harness.run(agent="payer") as run:
+            result = await run.call("slow_refund", {"amount": 5})
+            return result.action_execution_id or ""
+
+    execution_id = asyncio.run(main())
+    code, out = cli("actions", "list", first_run(harness))
+    assert code == 0 and execution_id[:8] in out and "outcome_unknown" in out
+    code, out = cli("reconcile", execution_id[:8])
+    assert code == 0 and "requested" in out
+    (command,) = harness.commands.find()
+    assert command.type is CommandType.RECONCILE and command.target_id == execution_id
+    code, out = cli("reconcile", "zzzz")
+    assert code == 1 and "no action with an unknown outcome matches" in out
+    harness.close()
+
+
+def first_run(harness: Harness) -> str:
+    with harness.store.read() as tx:
+        return tx.runs.find()[0].id

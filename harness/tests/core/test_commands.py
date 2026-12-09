@@ -323,7 +323,7 @@ def test_a_process_without_the_key_leaves_a_decision_pending(tmp_path: Path) -> 
     harness.close()
 
 
-def test_reconcile_commands_are_refused_until_reconciliation_exists(tmp_path: Path) -> None:
+def test_reconcile_commands_are_left_for_the_process_with_the_reconciler(tmp_path: Path) -> None:
     from agentic_harness_core.core.events import record_event
     from agentic_harness_core.core.models import Command
 
@@ -334,9 +334,7 @@ def test_reconcile_commands_are_refused_until_reconciliation_exists(tmp_path: Pa
     with harness.store.transaction() as tx:
         tx.commands.insert(command)
         record_event(tx, type=EventType.COMMAND_RECEIVED, run=run, actor=OPERATOR)
-    result = harness.commands.apply(command.id)
-    assert result.status is CommandStatus.REJECTED
-    assert result.rejection_reason == "reconcile commands are not supported yet"
+    assert harness.commands.apply(command.id, authoritative=True).status is CommandStatus.PENDING
     harness.close()
 
 

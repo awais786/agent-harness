@@ -139,6 +139,12 @@ class _Spec[M: BaseModel]:
     columns: tuple[str, ...]
     state_column: str | None = None
     """Set for tables whose rows have a lifecycle; changing it requires an event (H-04)."""
+    described_by: str | None = None
+    """A table whose state transition, in the same transaction, describes this table's state
+    change too. An approval's status always moves with its action execution's state, and that
+    transition's event (`action.approval_requested`, `action.approved`, `action.rejected`,
+    `approval.expired`) carries the approval ID. Each transition covers one change; a change
+    with no transition beside it still needs its own event."""
 
 
 class _Transaction:
@@ -149,6 +155,8 @@ class _Transaction:
         self._writable = writable
         self._open = True
         self._state_changes: list[str] = []
+        self._transitions: dict[str, int] = {}  # table -> state updates in this transaction
+        self._described: list[str] = []  # tables whose changes another transition may cover
         self._events_recorded = 0
         self.agents = _Repository(self, _AGENTS)
         self.runs = _Repository(self, _RUNS)
@@ -166,8 +174,14 @@ class _Transaction:
     def close(self) -> None:
         self._open = False
 
-    def note_state_change(self, description: str) -> None:
+    def note_state_change(
+        self, description: str, *, table: str, update: bool, described_by: str | None
+    ) -> None:
         self._state_changes.append(description)
+        if update:
+            self._transitions[table] = self._transitions.get(table, 0) + 1
+        if described_by is not None:
+            self._described.append(described_by)
 
     def note_event(self) -> None:
         self._events_recorded += 1
@@ -175,7 +189,13 @@ class _Transaction:
     def check_events(self) -> None:
         """No state change without its event (FR-11, ADR-04): each state change in this
         transaction needs at least one event recorded in the same transaction."""
-        if len(self._state_changes) > self._events_recorded:
+        available = dict(self._transitions)
+        covered = 0
+        for table in self._described:
+            if available.get(table, 0) > 0:
+                available[table] -= 1
+                covered += 1
+        if len(self._state_changes) - covered > self._events_recorded:
             raise StorageError(
                 f"state change without an event: {len(self._state_changes)} state change(s) "
                 f"({'; '.join(self._state_changes)}) but {self._events_recorded} event(s) "
@@ -263,7 +283,10 @@ class _AppendOnlyRepository[M: BaseModel](_ReadRepository[M]):
         )
         if self._spec.state_column:
             self._tx.note_state_change(
-                f"new {self._spec.table} row in {getattr(model, self._spec.state_column)}"
+                f"new {self._spec.table} row in {getattr(model, self._spec.state_column)}",
+                table=self._spec.table,
+                update=False,
+                described_by=self._spec.described_by,
             )
 
 
@@ -290,7 +313,12 @@ class _Repository[M: BaseModel](_AppendOnlyRepository[M]):
             _to_sql(getattr(model, self._spec.state_column)) if self._spec.state_column else None
         )
         if updated and before != after:
-            self._tx.note_state_change(f"{self._spec.table} {before} -> {after}")
+            self._tx.note_state_change(
+                f"{self._spec.table} {before} -> {after}",
+                table=self._spec.table,
+                update=True,
+                described_by=self._spec.described_by,
+            )
         return updated
 
     def _state_of(self, model: M) -> object:
@@ -385,6 +413,7 @@ _APPROVALS = _Spec(
     ("id",),
     ("id", "run_id", "action_execution_id", "status", "expires_at"),
     "status",
+    described_by="action_executions",
 )
 _COMMANDS = _Spec(
     "commands", Command, ("id",), ("id", "run_id", "type", "status", "created_at"), "status"

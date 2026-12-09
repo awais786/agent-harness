@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Self
 
 from agentic_harness_core.core.actions import ActionFunction, ActionRegistry
+from agentic_harness_core.core.approvals import ApprovalManager
 from agentic_harness_core.core.enums import ActorKind, EventType, RunState
 from agentic_harness_core.core.errors import (
     AgentDisabledError,
@@ -54,7 +55,13 @@ __all__ = ["HARNESS_ACTOR", "Harness", "RunContext"]
 class Harness:
     """Execution-control layer for one project's agents, backed by a `Store`."""
 
-    def __init__(self, store: Store, *, policy: PolicyEvaluator | None = None) -> None:
+    def __init__(
+        self,
+        store: Store,
+        *,
+        policy: PolicyEvaluator | None = None,
+        approval_timeout_seconds: float = 300,
+    ) -> None:
         """`policy` decides every action call. By default it is a `PolicyEngine` configured
         with `add_policy`; until a policy covers an action, calls to it are denied."""
         self.store = store
@@ -64,14 +71,29 @@ class Harness:
         """Secret argument values seen by this harness: scrubbed from results, reasons, claims
         and (with `redact_logs`) log records."""
         self.log_filter = SecretFilter(self.secrets)
-        self.gateway = ActionGateway(store, self.actions, self.policy, self.secrets)
+        self.approvals = ApprovalManager(store, timeout_seconds=approval_timeout_seconds)
+        """Approval requests: list, inspect, decide, expire, verify (H-13)."""
+        self.gateway = ActionGateway(store, self.actions, self.policy, self.secrets, self.approvals)
 
     @classmethod
-    def sqlite(cls, path: str | Path, *, policy: PolicyEvaluator | None = None) -> Self:
+    def sqlite(
+        cls,
+        path: str | Path,
+        *,
+        policy: PolicyEvaluator | None = None,
+        approval_timeout_seconds: float = 300,
+    ) -> Self:
         """A harness backed by the SQLite database at `path` (created if missing)."""
         from agentic_harness_core.core.storage.sqlite import SqliteStore
 
-        return cls(SqliteStore(path), policy=policy)
+        return cls(
+            SqliteStore(path), policy=policy, approval_timeout_seconds=approval_timeout_seconds
+        )
+
+    def add_approver(self, principal_id: str, public_key: str) -> None:
+        """Register a human approver by their Ed25519 public key (ADR-06). Only registered
+        approvers' signed decisions are applied."""
+        self.approvals.add_approver(principal_id, public_key)
 
     def close(self) -> None:
         self.store.close()

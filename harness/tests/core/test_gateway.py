@@ -304,14 +304,32 @@ def test_policy_sees_plain_validated_arguments(db_path: Path) -> None:
     assert decision.policy_version == 3
 
 
-def test_require_approval_does_not_execute_yet(db_path: Path) -> None:
+def test_require_approval_with_no_approvers_expires_at_once(db_path: Path) -> None:
     harness, calls = make_harness(
         db_path, policy=StaticPolicy(PolicyOutcome.REQUIRE_APPROVAL, "needs a human")
     )
     result = asyncio.run(call_once(harness, "transfer_money", ARGS))
     [execution] = executions(harness)
     harness.close()
+    assert result.status is GatewayStatus.EXPIRED
+    assert result.error is not None
+    assert result.error.message == (
+        "needs a human; no approvers are registered, so nobody can approve"
+    )
+    assert calls.count == 0
+    assert execution.state is ActionState.EXPIRED
+
+
+def test_require_approval_without_waiting_leaves_it_pending(db_path: Path) -> None:
+    harness, calls = make_harness(
+        db_path, policy=StaticPolicy(PolicyOutcome.REQUIRE_APPROVAL, "needs a human")
+    )
+    harness.gateway.wait_for_approval = False
+    result = asyncio.run(call_once(harness, "transfer_money", ARGS))
+    [execution] = executions(harness)
+    harness.close()
     assert result.status is GatewayStatus.APPROVAL_REQUIRED
+    assert result.approval_id is not None
     assert calls.count == 0
     assert execution.state is ActionState.WAITING_APPROVAL
 

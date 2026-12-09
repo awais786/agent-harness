@@ -7,8 +7,12 @@ Every connector ends in `ActionGateway.call()`. For one call it:
 3. Validates the arguments; invalid ones never reach the policy or the function.
 4. Records the execution (PENDING), plain arguments (ADR-05) and `action.requested`.
 5. Denies disabled actions (stored flag, so a CLI disable from another process counts).
-6. Evaluates the policy; an evaluator error is a DENY (fail closed). REQUIRE_APPROVAL stops
-   here until the approval manager lands (H-13/H-14).
+6. Evaluates the policy; an evaluator error is a DENY (fail closed). REQUIRE_APPROVAL creates
+   an approval (H-13) and waits for it (H-14, ADR-07 block mode): the run is WAITING_APPROVAL
+   until the approval is decided or expires. Approved: the decision is verified, the run
+   resumes and the call goes on to step 7. Rejected or expired: the agent gets a `rejected` /
+   `expired` result and nothing runs. With no approvers registered nobody could decide, so
+   the request expires at once instead of waiting out its timeout.
 7. Commits EXECUTING durably *before* calling the function (write-ahead, ADR-08).
 8. Runs the function under the action's timeout and records the outcome. A timeout or
    cancellation after the function started is OUTCOME_UNKNOWN, never FAILED (FR-08).
@@ -21,16 +25,18 @@ import asyncio
 import hashlib
 import re
 from collections.abc import Mapping
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict, JsonValue, TypeAdapter, ValidationError
 
 from agentic_harness_core.core.action_states import transition_action
 from agentic_harness_core.core.actions import ActionRegistry, RegisteredAction
+from agentic_harness_core.core.approvals import ApprovalManager, binding_hash
 from agentic_harness_core.core.budgets import charge_call, charge_execution, record_breach
 from agentic_harness_core.core.enums import (
     ActionState,
+    ApprovalStatus,
     EventType,
     FailureCategory,
     PolicyOutcome,
@@ -43,6 +49,7 @@ from agentic_harness_core.core.models import (
     HARNESS_ACTOR,
     ActionExecution,
     Agent,
+    Approval,
     JsonObject,
     PolicyDecision,
     Principal,
@@ -67,7 +74,12 @@ class GatewayStatus(StrEnum):
     DENIED = "denied"
     FAILED = "failed"
     OUTCOME_UNKNOWN = "outcome_unknown"
+    REJECTED = "rejected"
+    """A human rejected the call (ADR-07). Nothing ran."""
+    EXPIRED = "expired"
+    """Nobody decided in time (ADR-07). Nothing ran."""
     APPROVAL_REQUIRED = "approval_required"
+    """Only when `ActionGateway.wait_for_approval` is off: the request is left pending."""
 
 
 class GatewayError(BaseModel):
@@ -87,6 +99,8 @@ class GatewayResult(BaseModel):
     action_execution_id: str | None = None
     result: JsonObject | None = None
     error: GatewayError | None = None
+    approval_id: str | None = None
+    """Set when the call needs a human decision: the approval to decide (H-13)."""
 
 
 def idempotency_key(run_id: str, action_name: str, step_seq: int) -> str:
@@ -100,18 +114,37 @@ def _safe_name(name: str) -> str:
     return name if _VALID_NAME.match(name) else "<invalid name>"
 
 
+@dataclass(frozen=True)
+class _Waiting:
+    """A call that needs approval, waiting for the decision (H-14)."""
+
+    run_id: str
+    execution_id: str
+    approval_id: str
+    registered: RegisteredAction
+    arguments: dict[str, object]
+
+
 class ActionGateway:
+    wait_for_approval: bool = True
+    """ADR-07 block mode. Off only in tests (the request is left pending, and the call
+    returns `approval_required`); a `defer` mode is reserved for later (ADR-07)."""
+    approval_poll_seconds: float = 0.5
+    """How often a waiting call looks for the decision."""
+
     def __init__(
         self,
         store: Store,
         registry: ActionRegistry,
         policy: PolicyEvaluator,
         secrets: SecretValues | None = None,
+        approvals: ApprovalManager | None = None,
     ) -> None:
         self._store = store
         self._registry = registry
         self._policy = policy
         self._secrets = secrets if secrets is not None else SecretValues()
+        self._approvals = approvals if approvals is not None else ApprovalManager(store)
 
     async def call(
         self, run_id: str, action: str, arguments: Mapping[str, object], *, agent: Principal
@@ -120,6 +153,9 @@ class ActionGateway:
         outcome = self._authorize(run_id, action, arguments, agent=agent)
         if isinstance(outcome, GatewayResult):
             return outcome
+        if isinstance(outcome, _Waiting):
+            result = await self._wait(outcome)
+            return result.model_copy(update={"approval_id": outcome.approval_id})
         run, execution, registered, validated = outcome
         return await self._execute(run, execution, registered, dict(validated))
 
@@ -127,7 +163,7 @@ class ActionGateway:
 
     def _authorize(
         self, run_id: str, action: str, arguments: Mapping[str, object], *, agent: Principal
-    ) -> GatewayResult | tuple[Run, ActionExecution, RegisteredAction, BaseModel]:
+    ) -> GatewayResult | _Waiting | tuple[Run, ActionExecution, RegisteredAction, BaseModel]:
         with self._store.transaction() as tx:
             run = tx.runs.get(id=run_id)
             if run is None:
@@ -227,14 +263,44 @@ class ActionGateway:
                 )  # fmt: skip
                 return _denied(action, verdict.reason, execution.id)
             if verdict.outcome is PolicyOutcome.REQUIRE_APPROVAL:
+                approval = self._approvals.request(
+                    tx,
+                    execution,
+                    binding=binding_hash(
+                        plain,
+                        action=definition.name,
+                        action_version=definition.version,
+                        policy=verdict.policy_name,
+                        policy_version=verdict.policy_version,
+                    ),
+                    context={"reason": verdict.reason, "policy": verdict.policy_name,
+                             "policy_version": verdict.policy_version},
+                )  # fmt: skip
                 execution = transition_action(
                     tx, execution, ActionState.WAITING_APPROVAL, run=run, actor=HARNESS_ACTOR,
-                    payload=decision_payload,
+                    payload={**decision_payload, "approval_id": approval.id},
                 )  # fmt: skip
+                if self.wait_for_approval and not self._approvals.has_approvers:
+                    message = (
+                        f"{verdict.reason}; no approvers are registered, so nobody can approve"
+                    )
+                    self._approvals.expire_now(tx, approval, run, message)
+                    return GatewayResult(
+                        status=GatewayStatus.EXPIRED, action=action,
+                        action_execution_id=execution.id, approval_id=approval.id,
+                        error=GatewayError(category=FailureCategory.APPROVAL_EXPIRED,
+                                           message=message),
+                    )  # fmt: skip
+                if self.wait_for_approval:
+                    transition_run(tx, run, RunState.WAITING_APPROVAL, actor=HARNESS_ACTOR,
+                                   payload={"approval_id": approval.id})  # fmt: skip
+                    return _Waiting(run.id, execution.id, approval.id, registered,
+                                    dict(validated))  # fmt: skip
                 return GatewayResult(
                     status=GatewayStatus.APPROVAL_REQUIRED,
                     action=action,
                     action_execution_id=execution.id,
+                    approval_id=approval.id,
                     error=GatewayError(
                         category=FailureCategory.AUTHORIZATION, message=verdict.reason
                     ),
@@ -259,6 +325,91 @@ class ActionGateway:
                 payload=decision_payload,
             )  # fmt: skip
             return run, execution, registered, validated
+
+    # --- waiting for an approval (H-14, ADR-07) ----------------------------------------------
+
+    async def _wait(self, waiting: _Waiting) -> GatewayResult:
+        """Poll until the approval is decided or expires, then finish the call."""
+        try:
+            while True:
+                approval = self._approvals.get(waiting.approval_id)
+                assert approval is not None  # approvals are never deleted  # noqa: S101
+                if approval.status is not ApprovalStatus.PENDING:
+                    break
+                if not self._approvals.expire(waiting.approval_id):
+                    await asyncio.sleep(self.approval_poll_seconds)
+        except asyncio.CancelledError:
+            self._withdraw(waiting)
+            raise
+        verified = approval.status is ApprovalStatus.APPROVED and self._approvals.verify(approval)
+        resumed = self._resume(waiting, approval, verified=verified)
+        if isinstance(resumed, GatewayResult):
+            return resumed
+        run, execution = resumed
+        return await self._execute(run, execution, waiting.registered, waiting.arguments)
+
+    def _resume(
+        self, waiting: _Waiting, approval: Approval, *, verified: bool
+    ) -> GatewayResult | tuple[Run, ActionExecution]:
+        """After the decision: resume the run, and either refuse or hand back the execution."""
+        with self._store.transaction() as tx:
+            run = tx.runs.get(id=waiting.run_id)
+            execution = tx.action_executions.get(id=waiting.execution_id)
+            assert run is not None and execution is not None  # noqa: S101
+            name = execution.action_name
+
+            def cancel(run: Run, category: FailureCategory | None, message: str) -> GatewayResult:
+                if execution.state in (ActionState.WAITING_APPROVAL, ActionState.AUTHORIZED):
+                    transition_action(
+                        tx, execution, ActionState.CANCELLED, run=run, actor=HARNESS_ACTOR,
+                        failure_category=category, failure_message=message,
+                        payload={"approval_id": approval.id, "reason": message},
+                    )  # fmt: skip
+                return GatewayResult(
+                    status=GatewayStatus.DENIED, action=name, action_execution_id=execution.id,
+                    error=GatewayError(category=category or FailureCategory.POLICY,
+                                       message=message),
+                )  # fmt: skip
+
+            if run.state is not RunState.WAITING_APPROVAL:  # ended elsewhere while waiting
+                return cancel(run, None, f"run is {run.state}")
+            run = transition_run(tx, run, RunState.RUNNING, actor=HARNESS_ACTOR,
+                                 payload={"approval_id": approval.id})  # fmt: skip
+            if approval.status is not ApprovalStatus.APPROVED:
+                rejected = approval.status is ApprovalStatus.REJECTED
+                return GatewayResult(
+                    status=GatewayStatus.REJECTED if rejected else GatewayStatus.EXPIRED,
+                    action=name,
+                    action_execution_id=execution.id,
+                    error=GatewayError(
+                        category=FailureCategory.APPROVAL_REJECTED
+                        if rejected
+                        else FailureCategory.APPROVAL_EXPIRED,
+                        message=execution.failure_message or str(approval.status).lower(),
+                    ),
+                )
+            if not verified:
+                return cancel(
+                    run, FailureCategory.AUTHORIZATION, "approval failed verification: not executed"
+                )
+            breach = charge_execution(tx, run)
+            if breach is not None:
+                record_breach(tx, run, breach, actor=HARNESS_ACTOR,
+                              action_execution_id=execution.id)  # fmt: skip
+                return cancel(run, FailureCategory.BUDGET, breach.reason)
+            return run, execution
+
+    def _withdraw(self, waiting: _Waiting) -> None:
+        """The waiting call was cancelled: withdraw the request and resume the run, so the
+        caller's cancellation handling (e.g. `harness.run`) can end it normally."""
+        with self._store.transaction() as tx:
+            approval = tx.approvals.get(id=waiting.approval_id)
+            run = tx.runs.get(id=waiting.run_id)
+            assert approval is not None and run is not None  # noqa: S101
+            self._approvals.withdraw(tx, approval, run)
+            if run.state is RunState.WAITING_APPROVAL:
+                transition_run(tx, run, RunState.RUNNING, actor=HARNESS_ACTOR,
+                               payload={"approval_id": approval.id})  # fmt: skip
 
     def _evaluate(
         self, run: Run, agent: Agent | None, registered: RegisteredAction, plain: JsonObject

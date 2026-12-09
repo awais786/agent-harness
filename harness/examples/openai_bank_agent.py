@@ -125,7 +125,7 @@ def openai_chat(api_key: str, model: str, base_url: str) -> Chat:
 
 
 ICON = {"succeeded": "✅", "denied": "⛔", "failed": "❌", "approval_required": "✋",
-        "outcome_unknown": "❓"}  # fmt: skip
+        "rejected": "🚫", "expired": "⌛", "outcome_unknown": "❓"}  # fmt: skip
 
 
 async def run_agent(harness: Harness, chat: Chat, *, max_turns: int = 10) -> tuple[str, str]:

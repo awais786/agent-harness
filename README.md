@@ -25,6 +25,7 @@ It works with any model or agent runtime: OpenAI, Claude, local models, your own
 - [Actions](#actions)
 - [Policies](#policies)
 - [What the agent gets back](#what-the-agent-gets-back)
+- [Approvals](#approvals)
 - [Budgets](#budgets)
 - [Connecting an AI model](#connecting-an-ai-model)
 - [Evidence: what is stored](#evidence-what-is-stored)
@@ -131,10 +132,12 @@ Output:
 
 ```
 refund           succeeded          {'refunded': 40, 'order': 'A-1'}
-refund           approval_required  amount above 100: refunds over 100 need a human
+refund           expired            amount above 100: refunds over 100 need a human; no approvers are registered, so nobody can approve
 delete_customer  denied             no policy for action 'delete_customer': default deny
 refund           failed             invalid arguments for refund: amount: Input should be a valid integer, unable to parse string as an integer
 ```
+
+The 500 refund needs a human. No approver is registered in this example, so it expires at once instead of waiting. With an approver, the call waits for their signed decision: see [Approvals](#approvals).
 
 In a real agent, `run.call(...)` is what each of the model's tool calls turns into. See [Connecting an AI model](#connecting-an-ai-model).
 
@@ -226,7 +229,7 @@ The model chooses its own steps, so your output will differ in wording, but the 
 
 ```
 look_up_order({"order_id": "A-2"}) -> succeeded
-refund({"order_id": "A-2", "amount": 500}) -> approval_required
+refund({"order_id": "A-2", "amount": 500}) -> expired
 delete_customer({"customer_id": "C-9"}) -> denied
 Agent: I looked up order A-2. The 500 refund needs a human's approval, and I'm not allowed to delete customer accounts.
 ```
@@ -341,7 +344,7 @@ async def transfer_money(amount: int, to_account: str, api_key: Secret) -> dict:
 | `name` | Tool name (default: the function name) |
 | `description` | Shown to the model (default: the docstring) |
 | `timeout_seconds` | Hard time limit. A timeout after the function started is **outcome unknown** |
-| `version` | Bump when behaviour changes; recorded with every call (approvals will be tied to it) |
+| `version` | Bump when behaviour changes; recorded with every call, and part of every approval's binding |
 | `policy` | Attach a named policy shared by several actions |
 | `enabled` | On/off switch, stored, so it works across processes |
 
@@ -405,7 +408,8 @@ How decisions are made:
 |---|---|---|
 | `succeeded` | It ran and returned | Yes |
 | `denied` | Blocked: unknown action, disabled, or policy said no | No |
-| `approval_required` | A human must approve first (approvals are on the roadmap) | No |
+| `rejected` | A human said no (see [Approvals](#approvals)) | No |
+| `expired` | Nobody decided in time, or no approver is registered | No |
 | `failed` | Invalid input, or the function raised an error that means nothing happened | No / yes, cleanly failed |
 | `outcome_unknown` | Timed out, lost the connection, got a 5xx, or was cancelled after starting: it **may** have happened | Maybe: check before retrying |
 
@@ -424,6 +428,47 @@ async def transfer_money(amount: int, to_account: str) -> dict:
         raise OutcomeUnknownError("bank did not confirm")  # may have happened -> outcome_unknown
     return {"transfer_id": reply.id}
 ```
+
+## Approvals
+
+When a rule says a call needs a human, the harness creates an **approval request** locked to that exact call: a hash of the arguments, the action version and the policy version. Change one digit of the amount and the approval no longer matches.
+
+Approvers sign their decision with their own key. The harness stores only public keys, so nothing the agent can reach is able to make a valid "approved":
+
+```python
+from agentic_harness_core.core.approvals import new_private_key, public_key_text, sign_decision
+
+key = new_private_key()                              # the approver keeps this, never the agent
+harness.add_approver("alice", public_key_text(key))  # the harness holds only the public half
+
+approval = harness.approvals.pending()[0]
+print(harness.approvals.arguments(approval.id))      # the exact arguments being approved
+harness.approvals.decide(sign_decision(key, approval, "approve", "alice"))
+```
+
+A decision is refused, and the attempt recorded, if:
+- the approval was already decided or has expired (default 300 s: `Harness.sqlite(path, approval_timeout_seconds=...)`);
+- the signer isn't a registered approver;
+- the signer is the run's own agent;
+- the signature is invalid or was made for another approval;
+- the stored arguments changed since the request.
+
+Two approvers deciding at the same moment: exactly one wins. Before an approved action runs, `harness.approvals.verify(approval)` re-checks the signature against the records, so editing the database to say "approved" doesn't work.
+
+**While a call needs approval, it waits** (ADR-07, block mode). The run is `WAITING_APPROVAL`, and the harness checks for the decision every `harness.gateway.approval_poll_seconds` (0.5 s):
+
+| Decision | The agent gets | What runs |
+|---|---|---|
+| approved, and the signature still checks out | the action's normal result | the action, once |
+| rejected | `rejected`, with who rejected it | nothing |
+| nobody decided before the timeout | `expired` | nothing |
+| approved, but the records were edited since | `denied` (authorization) | nothing |
+
+If no approver is registered, nobody could ever decide, so the request expires at once instead of waiting. If the waiting agent is cancelled, its request is withdrawn and can no longer be approved.
+
+Coming next: `harness approve <id>` from a terminal ([#27](../../issues/27), [#28](../../issues/28)). Until then, decide with `harness.approvals.decide(...)` from another process that shares the database.
+
+**Limits (ADR-06):** if the agent can read an approver's private key, or change the list of approvers, approvals can't be guaranteed. Run the agent as a different OS user (or in a container) from the approvers.
 
 ## Budgets
 
@@ -547,6 +592,7 @@ agent-harness/
 │   │   │   ├── redaction.py         hiding secret values in results, reasons and logs
 │   │   │   ├── failures.py          failure categories; OutcomeUnknownError, ExternalServiceError
 │   │   │   ├── budgets.py           per-run limits and the run deadline
+│   │   │   ├── approvals.py         argument-bound, signed, single-use approvals
 │   │   │   ├── harness.py           Harness, RunContext
 │   │   │   ├── models.py, enums.py  the data model
 │   │   │   ├── runs.py, action_states.py, events.py

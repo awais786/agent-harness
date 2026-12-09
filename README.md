@@ -1,95 +1,379 @@
 # Agent Harness
 
-An open-source, Python-first execution-control layer for AI agents.
+[![CI](https://github.com/awais786/agent-harness/actions/workflows/ci.yml/badge.svg)](https://github.com/awais786/agent-harness/actions/workflows/ci.yml)
+![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue)
+![License: MIT](https://img.shields.io/badge/license-MIT-green)
 
-The agent decides *what* it wants to do; the harness decides *whether and how* registered actions may execute. It adds deterministic controls around agent-initiated actions: policy enforcement, human approval bound to exact arguments, budgets, duplicate protection, failure classification, reconciliation of uncertain outcomes, and verification of business results. It works with any agent runtime (Claude Agent SDK, Claude Code, OpenAI-style tool loops, others) through connectors.
+**Control what AI agents are allowed to do, and keep proof of what really happened.**
 
-**Status:** pre-alpha (`0.1.0.dev0`). Working today: actions, the policy engine, the Action Gateway, the append-only evidence log, and OpenAI/Anthropic tool-call connectors. Not yet: approvals, the MCP connector, the CLI. Not on PyPI yet.
+Agent Harness is an open-source Python library that sits between an AI agent and the real systems it touches: payments, files, email, APIs. The agent decides *what* it wants to do; the harness decides *whether and how* it may happen, runs it, and records the evidence.
 
-## Install
+It works with any model or agent runtime: OpenAI, Claude, local models, your own loop.
 
-The package is **`agentic-harness-core`**; you import it as `agentic_harness_core`. Until it is on PyPI, install it from GitHub (Python 3.12+):
+> **Status: pre-alpha (`0.1.0.dev0`), shared for review.** The core works and is tested (500+ tests, 100% coverage). Approvals, the MCP connector and the CLI are not built yet. Not on PyPI yet. See [Status](#status-and-roadmap) and [Feedback we are looking for](#feedback-we-are-looking-for).
+
+---
+
+## Contents
+
+- [Why](#why)
+- [How it works](#how-it-works)
+- [Quick start](#quick-start)
+- [Core concepts](#core-concepts)
+- [Actions](#actions)
+- [Policies](#policies)
+- [What the agent gets back](#what-the-agent-gets-back)
+- [Connecting an AI model](#connecting-an-ai-model)
+- [Evidence: what is stored](#evidence-what-is-stored)
+- [Safety principles](#safety-principles)
+- [Status and roadmap](#status-and-roadmap)
+- [Demos](#demos)
+- [Repository layout](#repository-layout)
+- [Design decisions](#design-decisions)
+- [Feedback we are looking for](#feedback-we-are-looking-for)
+- [Development](#development)
+
+---
+
+## Why
+
+Agents now call tools that change real things. Every team ends up hand-building the same safeguards, and usually gets some of them wrong:
+
+| What goes wrong | What the harness does |
+|---|---|
+| A sensitive action runs without anyone allowing it | Every call is checked against deterministic rules first |
+| The same payment is submitted twice | Each action gets a key derived by the harness (duplicate protection is on the roadmap) |
+| A request times out after the other system already did it | Recorded as **outcome unknown**, never "failed", so nobody retries blindly |
+| The agent says "done" although it failed | The agent's claim is stored apart from the evidence |
+| Nobody can say afterwards what happened | An append-only log of every request, decision and result |
+
+**What it is not:** not an LLM, not an agent framework (it doesn't replace LangGraph, the Claude Agent SDK, etc.), not a hosted service. It is the safety and record-keeping layer *between* an agent and the world.
+
+## How it works
+
+```
+┌──────────────────────── your Python program ────────────────────────┐
+│                                                                     │
+│   AI model ──"refund order A-2, 500"──►  Agent Harness              │
+│   (any)                                  1. run still active?       │
+│     ▲                                    2. action registered?      │
+│     │                                    3. inputs valid?           │
+│     │                                    4. record the request      │
+│     │                                    5. action switched on?     │
+│     │                                    6. ask the policy          │
+│     │                                    7. save "executing" first  │
+│     │                                    8. run with timeout,       │
+│     │                                       record the result       │
+│     │                                          │                    │
+│     └──── result, or "denied: <reason>" ◄──────┘──► your function   │
+│                                                     (real system)   │
+└─────────────────────────────────────────────────────────────────────┘
+```
+
+The model never runs anything itself. It only asks. Any "no" stops the call and the model gets the reason back as text, so it can adjust or tell the user. There is no other path to run a registered action.
+
+## Quick start
+
+Install (Python 3.12+). The package is **`agentic-harness-core`**, imported as `agentic_harness_core`. Until it is on PyPI, install from GitHub:
 
 ```bash
 uv add "agentic-harness-core @ git+https://github.com/awais786/agent-harness#subdirectory=harness"
 # or: pip install "agentic-harness-core @ git+https://github.com/awais786/agent-harness#subdirectory=harness"
 ```
 
-```python
-from agentic_harness_core import Harness
-from agentic_harness_core.core.models import Policy
+A support bot with two actions and one rule (this exact code is run by the test suite):
 
-harness = Harness.sqlite("data.db")
-harness.register_agent(name="helper")
-harness.add_policy(Policy(name="greetings", action="say_hello"))  # no policy = denied
+<!-- quickstart: tested by harness/tests/test_readme.py -->
+```python
+import asyncio
+
+from agentic_harness_core import Harness
+from agentic_harness_core.core.models import ArgumentLimit, Policy
+
+harness = Harness.sqlite("quickstart.db")
+harness.register_agent(name="support-bot")
+harness.add_policy(Policy(
+    name="refunds", action="refund",
+    description="refunds over 100 need a human",
+    limits=(ArgumentLimit(argument="amount", max=100),),   # above 100: needs approval
+))
+# No policy for delete_customer, so it is denied (default deny).
 
 @harness.action()
-async def say_hello(name: str) -> dict:
-    """Greet someone."""
-    return {"message": f"Hello {name}"}
+async def refund(order_id: str, amount: int) -> dict:
+    """Refund a customer's order."""
+    return {"refunded": amount, "order": order_id}
 
-async with harness.run(agent="helper") as run:
-    result = await run.call("say_hello", {"name": "team"})   # an agent's tool call lands here
+@harness.action()
+async def delete_customer(customer_id: str) -> dict:
+    """Delete a customer record."""
+    return {"deleted": customer_id}
+
+async def main() -> None:
+    async with harness.run(agent="support-bot") as run:
+        for action, args in [
+            ("refund", {"order_id": "A-1", "amount": 40}),
+            ("refund", {"order_id": "A-2", "amount": 500}),
+            ("delete_customer", {"customer_id": "C-9"}),
+            ("refund", {"order_id": "A-3", "amount": "lots"}),
+        ]:
+            result = await run.call(action, args)
+            detail = result.result if result.error is None else result.error.message
+            print(f"{action:<16} {result.status:<18} {detail}")
+
+asyncio.run(main())
 ```
 
-## Two parts
+Output:
 
-| Part | What | Spec |
+```
+refund           succeeded          {'refunded': 40, 'order': 'A-1'}
+refund           approval_required  amount above 100: refunds over 100 need a human
+delete_customer  denied             no policy for action 'delete_customer': default deny
+refund           failed             invalid arguments for refund: amount: Input should be a valid integer, unable to parse string as an integer
+```
+
+In a real agent, `run.call(...)` is what each of the model's tool calls turns into. See [Connecting an AI model](#connecting-an-ai-model).
+
+## Core concepts
+
+| Term | What it is | Example |
 |---|---|---|
-| 1. Python harness | Core library, connectors, CLI, optional Management API | [specs/01-harness-spec.md](specs/01-harness-spec.md) |
-| 2. Dashboard | React + TypeScript UI over the Management API | [specs/02-dashboard-spec.md](specs/02-dashboard-spec.md) |
+| **Agent** | A registered AI worker, with a name | `support-bot` |
+| **Run** | One job by one agent, from start to finish | "Handle today's refund requests" |
+| **Action** | A Python function the agent may ask to run | `refund(order_id, amount)` |
+| **Policy** | A fixed rule that answers ALLOW, DENY or REQUIRE_APPROVAL | Refunds over 100 need a human |
+| **Gateway** | The one door every action request goes through | The 8 steps above |
+| **Event** | One line in a run's append-only log | `action.policy_evaluated` |
 
-## Documents
+## Actions
 
-- **Architecture decisions:** [docs/decisions/](docs/decisions/) (ADR-01 to ADR-08, accepted)
-- **Tickets:** [docs/agent-harness-tickets.md](docs/agent-harness-tickets.md), tracked as [GitHub issues](../../issues) across milestones M0–M8
-- **Contributor and agent rules:** [CLAUDE.md](CLAUDE.md)
-- **Contributing:** [CONTRIBUTING.md](CONTRIBUTING.md) · **Security:** [SECURITY.md](SECURITY.md)
+An action is a normal `async` Python function. The decorator registers it; the harness generates the tool schema the model sees from the type hints and docstring.
 
-## See it work
+```python
+from agentic_harness_core.core.actions import Secret
+
+@harness.action(timeout_seconds=5, version=2)
+async def transfer_money(amount: int, to_account: str, api_key: Secret) -> dict:
+    """Transfer money to another account."""
+    ...
+```
+
+| Option | Meaning |
+|---|---|
+| `name` | Tool name (default: the function name) |
+| `description` | Shown to the model (default: the docstring) |
+| `timeout_seconds` | Hard time limit. A timeout after the function started is **outcome unknown** |
+| `version` | Bump when behaviour changes; recorded with every call (approvals will be tied to it) |
+| `policy` | Attach a named policy shared by several actions |
+| `enabled` | On/off switch, stored, so it works across processes |
+
+- **Inputs are validated** (Pydantic) before the policy or the function sees them. Error messages name the field and the problem, never the submitted value.
+- **`Secret` fields** are stored separately and appear as `***` in every record and log.
+- Keep credentials **out of the model entirely** where you can: read them from config inside the function instead of making them arguments.
+
+## Policies
+
+Policies are plain Python objects: deterministic, no AI, invisible to the model. A policy is attached to an **action**, not to an agent: one rule covers every agent that calls it.
+
+```python
+from agentic_harness_core.core.enums import PolicyOutcome
+from agentic_harness_core.core.models import ArgumentLimit, Policy
+
+harness.add_policy(Policy(
+    name="transfers", version=1, action="transfer_money",
+    description="payments over 10,000 need a human",
+    patterns={"to_account": r"PK-[A-Z0-9]+"},                    # domestic accounts only
+    limits=(
+        ArgumentLimit(argument="amount", min=1, exceeded=PolicyOutcome.DENY),
+        ArgumentLimit(argument="amount", max=10_000),             # above: needs approval
+    ),
+))
+harness.add_policy(Policy(name="no_closing", action="close_account", deny=True,
+                          description="agents may never close accounts"))
+```
+
+| Field | What it checks | If it fails |
+|---|---|---|
+| `action` | Which action the policy applies to (or attach with `@harness.action(policy=...)`) | |
+| `agents` | Only these agents may call | DENY |
+| `applies_to_agents` | The policy only applies to these agents; others skip it (per-agent rules) | |
+| `allowed_values` | An argument must be one of these values | DENY |
+| `patterns` | An argument must fully match this regular expression | DENY |
+| `limits` | Numeric bounds on an argument; missing, non-numeric or boolean values are denied | REQUIRE_APPROVAL (or DENY) |
+| `deny` / `approval_required` | The outcome when every check passes (default ALLOW) | |
+| `description` | The reason recorded and shown to the agent | |
+| `version` | Recorded with every decision; changing a policy without bumping it is refused | |
+
+How decisions are made:
+
+- **No policy for an action → DENY.** New actions are blocked until someone writes a rule.
+- **Several policies apply → the strictest wins** (DENY > REQUIRE_APPROVAL > ALLOW), and the record names that policy and version.
+- **Python checks** for rules the fields can't express (e.g. business hours): `harness.add_policy(policy, check=fn)`. A check can only make the outcome stricter. If it raises, the call is denied.
+- **Policies are stored**, so every decision stays traceable to the exact rule that made it.
+
+## What the agent gets back
+
+`run.call(...)` returns a `GatewayResult` with a `status`, plus `result` or `error`:
+
+| Status | Meaning | Did the function run? |
+|---|---|---|
+| `succeeded` | It ran and returned | Yes |
+| `denied` | Blocked: unknown action, disabled, or policy said no | No |
+| `approval_required` | A human must approve first (approvals are on the roadmap) | No |
+| `failed` | Invalid input, or the function raised (only the exception's type is recorded) | No / yes, cleanly failed |
+| `outcome_unknown` | Timed out or was cancelled after starting: it **may** have happened | Maybe: check before retrying |
+
+## Connecting an AI model
+
+The tool-schema connector turns registered actions into tool definitions and routes the model's tool calls through the gateway. It works on plain dicts in each provider's wire format, so no SDK is required.
+
+```python
+from agentic_harness_core.connectors.tool_schema import dispatch_openai, openai_tools
+
+tools = openai_tools(harness)                       # send these with your chat request
+async with harness.run(agent="support-bot") as run:
+    reply = ...                                     # the model's message, with tool_calls
+    for call in reply["tool_calls"]:
+        messages.append(await dispatch_openai(run, call))   # a "tool" message to send back
+```
+
+For Anthropic's Messages API use `anthropic_tools(harness)` and `dispatch_anthropic(run, tool_use_block)`. Denials and errors come back as tool results, so the model reads the reason. The full loop is in [`harness/examples/openai_bank_agent.py`](harness/examples/openai_bank_agent.py).
+
+**Enforcement is only as complete as the routing:** the harness governs calls that go through it. If the agent can also reach the same system another way (a shell, a direct API client), close that route.
+
+## Evidence: what is stored
+
+Everything is in one SQLite file (WAL mode, safe for several processes):
+
+| Table | What |
+|---|---|
+| `runs`, `agents` | Each run and agent, with state |
+| `action_executions` | One row per requested action: state, redacted arguments, result, failure category |
+| `policy_decisions` | Every decision: outcome, reason, policy name and version |
+| `events` | The append-only log, numbered per run |
+| `sensitive_arguments` | Original argument values, kept apart from everything else |
+| `policies`, `action_definitions` | The rules and actions as they were registered |
+
+Evidence tables are **append-only, enforced by the database**: even raw SQL can't edit or delete an event.
+
+```bash
+sqlite3 data.db "SELECT seq, type FROM events ORDER BY seq;"
+```
+
+The agent's own summary is stored as the run's `claimed_result` and never changes any status: claims and evidence are kept apart.
+
+## Safety principles
+
+1. **Default deny.** No rule, unknown action, unknown agent: the answer is no.
+2. **Fail closed.** If a rule crashes or something can't be checked, the answer is no.
+3. **Write ahead.** "Executing" is saved before the real action runs, so a crash can't hide it.
+4. **Unknown is not failed.** A timeout after starting means "maybe it happened": check, never blindly retry.
+5. **Secrets stay hidden.** Secret values are masked as `***`; error messages never echo inputs back.
+
+Security-sensitive code (gateway, policy, approvals, idempotency, redaction) is written tests-first, and we deliberately break it to confirm the tests catch it.
+
+## Status and roadmap
+
+| Done | Next |
+|---|---|
+| Data models, SQLite storage, append-only event log | Human approvals, signed from the command line ([#22](../../issues/22), [#23](../../issues/23), [#28](../../issues/28)) |
+| Agents, runs and their life cycle | Duplicate protection ([#24](../../issues/24)) |
+| Actions from Python functions, input checks, secrets | Reconciling unknown outcomes ([#25](../../issues/25)) |
+| The Action Gateway | Budgets ([#20](../../issues/20)) |
+| The policy engine, including per-agent rules | MCP server, so Claude Code and other MCP clients can call actions ([#32](../../issues/32)) |
+| OpenAI and Anthropic tool-call connector | CLI, docs, first release ([#28](../../issues/28), [#37](../../issues/37), [#38](../../issues/38)) |
+
+**Before the first PyPI release** the harness will be tried on two real agents: a trading assistant (real money, approvals, unknown outcomes) and a GitHub repository assistant (many low-risk actions, budgets, MCP).
+
+| Release | Contents |
+|---|---|
+| v0.1-alpha | Core, CLI, tool-schema / MCP / Claude Agent SDK / Claude Code connectors, examples, reliability suite |
+| v0.2 | Read-only Management API + dashboard |
+| v0.3 | Authentication; approve, cancel and reconcile from the API and dashboard |
+
+## Demos
 
 ```bash
 cd harness
 uv sync
-uv run python examples/bank_agent_demo.py
+uv run python examples/bank_agent_demo.py        # scripted agent, no key needed
 ```
 
-A scripted agent tries seven things against a pretend bank: normal transfers, one over the approval limit, a forbidden action, bad input, an unknown action, and a wire that times out after the money left. The output shows what the harness allowed, blocked or flagged, compared with what the agent claims.
+A scripted agent tries seven things against a pretend bank: normal transfers, one over the approval limit, a forbidden action, bad input, an unknown action, and a wire that times out after the money left. The output compares what the agent claims with what the bank and the harness recorded.
 
-### With a real AI model
+**With a real AI model:**
 
 ```bash
 cd harness
-cp .env.example .env    # then put your key in .env (git-ignored, never committed)
+cp .env.example .env    # put your key in .env (git-ignored, never committed)
 uv run python examples/openai_bank_agent.py
 ```
 
-Or without a file: `OPENAI_API_KEY=sk-... uv run python examples/openai_bank_agent.py`.
+Or without a file: `OPENAI_API_KEY=sk-... uv run python examples/openai_bank_agent.py`. Set `OPENAI_MODEL` to choose a model (default `gpt-4o-mini`), or `OPENAI_BASE_URL` for any OpenAI-compatible server such as Ollama. A run costs a fraction of a cent.
 
-The model decides which tools to call; every call goes through the harness. Set `OPENAI_MODEL` to choose a model (default `gpt-4o-mini`), or `OPENAI_BASE_URL` for any OpenAI-compatible server such as Ollama.
+## Repository layout
+
+```
+agent-harness/
+├── harness/                         the Python package (agentic-harness-core)
+│   ├── src/agentic_harness_core/
+│   │   ├── core/                    no LLM, framework or web imports (enforced by a test)
+│   │   │   ├── gateway.py           the 8 steps: start reading here
+│   │   │   ├── policy.py            the policy engine
+│   │   │   ├── actions.py           @harness.action, schemas, validation, Secret
+│   │   │   ├── harness.py           Harness, RunContext
+│   │   │   ├── models.py, enums.py  the data model
+│   │   │   ├── runs.py, action_states.py, events.py
+│   │   │   └── storage/             SQLite store and migrations
+│   │   └── connectors/tool_schema.py   OpenAI / Anthropic tool calls
+│   ├── examples/                    the demos
+│   └── tests/
+├── specs/                           what we are building (harness, dashboard)
+└── docs/decisions/                  ADR-01 to ADR-08
+```
+
+## Design decisions
+
+Key choices are recorded as accepted architecture decision records in [docs/decisions/](docs/decisions/):
+
+| ADR | Decision |
+|---|---|
+| [01](docs/decisions/ADR-01-process-model-command-records.md) | Process model and command records: other processes (CLI, API) act on a run through stored commands |
+| [02](docs/decisions/ADR-02-sqlite-multiple-writers.md) | SQLite with multiple writer processes: WAL, short transactions, in-house migrations |
+| [03](docs/decisions/ADR-03-event-schema-v1.md) | Event schema v1: versioned, numbered per run, append-only |
+| [04](docs/decisions/ADR-04-state-machines-display-status.md) | State machines for runs and actions; DENIED, REJECTED and EXPIRED are distinct |
+| [05](docs/decisions/ADR-05-sensitive-arguments-redaction.md) | Sensitive arguments kept in their own table; redacted copies everywhere else |
+| [06](docs/decisions/ADR-06-principals-approval-authentication.md) | Who may approve, and how: Ed25519-signed approvals from the CLI |
+| [07](docs/decisions/ADR-07-approval-wait-semantics.md) | Approval wait: block until decided, in v0.1 |
+| [08](docs/decisions/ADR-08-idempotency-write-ahead.md) | Idempotency keys owned by the harness; "executing" is written before the call |
+
+The full specifications are [specs/01-harness-spec.md](specs/01-harness-spec.md) (harness) and [specs/02-dashboard-spec.md](specs/02-dashboard-spec.md) (dashboard).
+
+## Feedback we are looking for
+
+If you are reviewing this, these questions help most:
+
+1. **Would you use it?** Think of an agent you have built or want to build. What would you put behind the harness, and what is missing?
+2. **The API.** Are `@harness.action`, `Policy` and `run.call` clear? Anything awkward in the [quick start](#quick-start)?
+3. **Policies.** Can you express your real rules with the fields above? Which rule couldn't you write?
+4. **Safety.** Can you find a way for an agent to get past the gateway, or a case where "outcome unknown" should have been used and wasn't?
+5. **Scope.** Is anything here that shouldn't be, or missing that should come before v0.1?
+
+Open an [issue](../../issues) or comment on the review PR.
 
 ## Development
 
 ```bash
 cd harness
 uv sync
-uv run pytest
+uv run pytest                # tests + coverage (kept at 100%)
+uv run ruff check . && uv run ruff format --check .
+uv run mypy                  # strict
 ```
 
-See [harness/README.md](harness/README.md) for lint and type checks.
-
-## Planned releases
-
-| Release | Contents |
-|---|---|
-| v0.1-alpha | Core, CLI, tool-schema / MCP / Claude Agent SDK / Claude Code connectors, Claude and non-Claude examples, reliability suite |
-| v0.2 | Read-only Management API + Dashboard v0.1 |
-| v0.3 | Authentication; approve, cancel and reconcile from API and dashboard |
-
-## Technology
-
-Python 3.12+, uv, Pydantic, asyncio, SQLite, Typer, pytest. Dashboard: React, TypeScript, Vite, Tailwind, shadcn/ui, TanStack Query.
+One GitHub issue per change, one PR per issue; see [CONTRIBUTING.md](CONTRIBUTING.md), [CLAUDE.md](CLAUDE.md) (rules for contributors and AI assistants) and [SECURITY.md](SECURITY.md).
 
 ## License
 
-MIT
+[MIT](LICENSE)

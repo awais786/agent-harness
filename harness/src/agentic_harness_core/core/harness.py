@@ -183,7 +183,8 @@ class Harness:
     def recover(self, *, agent: str | None = None) -> list[ActionExecution]:
         """After a crash: mark actions left EXECUTING (of `agent`'s runs, if given) as
         REQUIRES_RECONCILIATION, and their runs RECOVERY_REQUIRED (ADR-08). They are never
-        resent. Call it at startup, when no other process is running the same agent: an
+        resent. Approvals a stopped call was waiting for are expired, their runs FAILED, and
+        decisions sent for them afterwards rejected: nothing executes them after a restart. Call it at startup, when no other process is running the same agent: an
         action running in another live process looks the same as an interrupted one."""
         return self.gateway.recover(agent=agent)
 

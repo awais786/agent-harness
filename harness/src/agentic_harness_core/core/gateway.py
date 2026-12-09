@@ -134,6 +134,8 @@ _IN_PROGRESS = (
     ActionState.EXECUTING,
 )
 _INTERRUPTED = "interrupted while executing (the process stopped); the action may have taken effect"
+_ORPHANED_APPROVAL = "the agent stopped while waiting for this approval"
+_ORPHANED_RUN = "the agent stopped while waiting for an approval"
 
 
 def current_idempotency_key() -> str | None:
@@ -189,6 +191,7 @@ class ActionGateway:
         self._approvals = approvals if approvals is not None else ApprovalManager(store)
         self._commands = commands if commands is not None else Commands(store, self._approvals)
         self._in_flight: set[str] = set()  # executions this process is running right now
+        self._waiting_on: set[str] = set()  # approvals a call in this process waits for
         self._verifiers = (
             verifiers if verifiers is not None else Verifiers(store, registry, self._secrets)
         )
@@ -441,6 +444,7 @@ class ActionGateway:
 
     async def _wait(self, waiting: _Waiting) -> GatewayResult:
         """Poll until the approval is decided or expires, then finish the call."""
+        self._waiting_on.add(waiting.approval_id)
         try:
             while True:
                 self._apply_commands(waiting.run_id)
@@ -456,6 +460,8 @@ class ActionGateway:
         except asyncio.CancelledError:
             self._withdraw(waiting)
             raise
+        finally:
+            self._waiting_on.discard(waiting.approval_id)
         verified = approval.status is ApprovalStatus.APPROVED and self._approvals.verify(approval)
         resumed = self._resume(waiting, approval, verified=verified)
         if isinstance(resumed, GatewayResult):
@@ -678,6 +684,7 @@ class ActionGateway:
     def recover(self, *, agent: str | None = None) -> list[ActionExecution]:
         """See `Harness.recover`."""
         recovered = []
+        orphaned: list[str] = []
         with self._store.transaction() as tx:
             runs: set[str] | None = None
             if agent is not None:
@@ -699,6 +706,22 @@ class ActionGateway:
                 if run.state is RunState.RUNNING:
                     transition_run(tx, run, RunState.RECOVERY_REQUIRED, actor=HARNESS_ACTOR,
                                    failure_reason=_INTERRUPTED)  # fmt: skip
+            for approval in tx.approvals.find(where={"status": ApprovalStatus.PENDING}):
+                if approval.id in self._waiting_on or (
+                    runs is not None and approval.run_id not in runs
+                ):
+                    continue
+                run = tx.runs.get(id=approval.run_id)
+                assert run is not None  # noqa: S101
+                if run.state is not RunState.WAITING_APPROVAL:
+                    continue  # nobody was blocked on it (no waiting call): leave it
+                self._approvals.expire_now(tx, approval, run, _ORPHANED_APPROVAL)
+                transition_run(tx, run, RunState.FAILED, actor=HARNESS_ACTOR,
+                               failure_reason=_ORPHANED_RUN)  # fmt: skip
+                orphaned.append(approval.id)
+        for command in self._commands.pending():
+            if command.target_id in orphaned:
+                self._commands.apply(command.id)  # refused: the approval has expired
         return recovered
 
     # --- steps 7-8: write-ahead, call, record the outcome ------------------------------------

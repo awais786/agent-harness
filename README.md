@@ -405,8 +405,24 @@ How decisions are made:
 | `succeeded` | It ran and returned | Yes |
 | `denied` | Blocked: unknown action, disabled, or policy said no | No |
 | `approval_required` | A human must approve first (approvals are on the roadmap) | No |
-| `failed` | Invalid input, or the function raised (only the exception's type is recorded) | No / yes, cleanly failed |
-| `outcome_unknown` | Timed out or was cancelled after starting: it **may** have happened | Maybe: check before retrying |
+| `failed` | Invalid input, or the function raised an error that means nothing happened | No / yes, cleanly failed |
+| `outcome_unknown` | Timed out, lost the connection, got a 5xx, or was cancelled after starting: it **may** have happened | Maybe: check before retrying |
+
+Every failure also carries a `category` (`input_validation`, `network`, `external_service`, `timeout`, `action_failure`…). Errors from HTTP libraries such as httpx and requests are recognised automatically: a 4xx or a refused connection is `failed`, while a timeout, a lost connection or a 5xx is `outcome_unknown`. In your own actions you can say exactly what happened:
+
+```python
+from agentic_harness_core import ExternalServiceError, OutcomeUnknownError
+
+@harness.action()
+async def transfer_money(amount: int, to_account: str) -> dict:
+    """Send money."""
+    reply = await bank.send(amount, to_account)
+    if reply.rejected:
+        raise ExternalServiceError(reply.reason)          # nothing happened -> failed
+    if reply.pending_too_long:
+        raise OutcomeUnknownError("bank did not confirm")  # may have happened -> outcome_unknown
+    return {"transfer_id": reply.id}
+```
 
 ## Connecting an AI model
 
@@ -507,6 +523,7 @@ agent-harness/
 │   │   │   ├── policy.py            the policy engine
 │   │   │   ├── actions.py           @harness.action, schemas, validation, Secret
 │   │   │   ├── redaction.py         hiding secret values in results, reasons and logs
+│   │   │   ├── failures.py          failure categories; OutcomeUnknownError, ExternalServiceError
 │   │   │   ├── harness.py           Harness, RunContext
 │   │   │   ├── models.py, enums.py  the data model
 │   │   │   ├── runs.py, action_states.py, events.py

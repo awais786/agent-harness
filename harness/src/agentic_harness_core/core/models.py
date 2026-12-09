@@ -185,6 +185,8 @@ class ActionDefinition(_Model):
     timeout_seconds: Annotated[float, Field(gt=0)] | None = None
     enabled: bool = True
     policy: Name | None = None
+    idempotency: Literal["derived", "required"] = "derived"
+    """`required`: every call must carry an application-supplied idempotency key (ADR-08)."""
 
     @model_validator(mode="after")
     def _secret_fields_exist(self) -> Self:

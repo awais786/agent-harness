@@ -17,7 +17,7 @@ import logging
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Self
+from typing import Literal, Self
 
 from agentic_harness_core.core.actions import ActionFunction, ActionRegistry
 from agentic_harness_core.core.approvals import ApprovalManager
@@ -39,6 +39,7 @@ from agentic_harness_core.core.events import record_event
 from agentic_harness_core.core.gateway import ActionGateway, GatewayResult
 from agentic_harness_core.core.models import (
     HARNESS_ACTOR,
+    ActionExecution,
     Agent,
     Budget,
     JsonObject,
@@ -125,6 +126,13 @@ class Harness:
         for approver in config.approvers:
             harness.add_approver(approver.principal_id, approver.key_text)
         return harness
+
+    def recover(self, *, agent: str | None = None) -> list[ActionExecution]:
+        """After a crash: mark actions left EXECUTING (of `agent`'s runs, if given) as
+        REQUIRES_RECONCILIATION, and their runs RECOVERY_REQUIRED (ADR-08). They are never
+        resent. Call it at startup, when no other process is running the same agent: an
+        action running in another live process looks the same as an interrupted one."""
+        return self.gateway.recover(agent=agent)
 
     def add_approver(self, principal_id: str, public_key: str) -> None:
         """Register a human approver by their Ed25519 public key (ADR-06). Only registered
@@ -230,6 +238,7 @@ class Harness:
         timeout_seconds: float | None = None,
         policy: str | None = None,
         enabled: bool = True,
+        idempotency: Literal["derived", "required"] = "derived",
     ) -> Callable[[F], F]:
         """Decorator registering an async function as an action (see `core.actions`).
 
@@ -245,6 +254,7 @@ class Harness:
                 timeout_seconds=timeout_seconds,
                 policy=policy,
                 enabled=enabled,
+                idempotency=idempotency,
             )
             return function
 
@@ -339,12 +349,21 @@ class RunContext:
         return self._run
 
     async def call(
-        self, action: str, arguments: Mapping[str, object] | None = None
+        self,
+        action: str,
+        arguments: Mapping[str, object] | None = None,
+        *,
+        idempotency_key: str | None = None,
     ) -> GatewayResult:
-        """Request a registered action through the Action Gateway: the only way to execute one."""
+        """Request a registered action through the Action Gateway: the only way to execute one.
+
+        `idempotency_key` is the application's (never the agent's): a repeat with the same key
+        returns the stored result instead of running again (ADR-08). Without one, the gateway
+        derives a fresh key per call."""
         return await self._harness.gateway.call(
-            self._run.id, action, arguments or {}, agent=self._agent
-        )
+            self._run.id, action, arguments or {}, agent=self._agent,
+            idempotency_key=idempotency_key,
+        )  # fmt: skip
 
     def complete(self, *, claimed_result: JsonObject | None = None) -> None:
         """Finish the run. `claimed_result` is the agent's own account: stored as a claim,

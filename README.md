@@ -27,6 +27,7 @@ It works with any model or agent runtime: OpenAI, Claude, local models, your own
 - [What the agent gets back](#what-the-agent-gets-back)
 - [Approvals](#approvals)
 - [Budgets](#budgets)
+- [Duplicate protection](#duplicate-protection)
 - [Config file](#config-file)
 - [Connecting an AI model](#connecting-an-ai-model)
 - [Evidence: what is stored](#evidence-what-is-stored)
@@ -546,6 +547,43 @@ async with harness.run(agent="bot", max_action_calls=20, max_executions=10,
 A refused call comes back as `denied` with category `budget`, and a `budget.exceeded` event records which limit was hit. Use-so-far is counted for every run, limited or not, in the `budgets` table.
 
 **What budgets can't see:** the harness only counts what passes through it. It can't stop a model that is thinking, count its tokens, or see tools the agent calls without the harness. The deadline is enforced at the next governed call.
+
+## Duplicate protection
+
+Every call gets an **idempotency key**: one per action, used once. The agent never supplies it. Your code can:
+
+```python
+result = await run.call("transfer", args, idempotency_key=f"invoice-{invoice.id}")
+```
+
+Without one, the gateway derives a fresh key for every call, so two deliberate identical orders stay two orders. If you send the **same key** again, nothing runs a second time:
+
+| The first call with that key… | The repeat gets |
+|---|---|
+| succeeded | the stored result (`duplicate=True`); the function isn't called |
+| failed | `failed`, not retried |
+| has an unknown outcome | `outcome_unknown`, until it is reconciled |
+| is still running, or was cut off by a crash | `denied` |
+| was denied, rejected, expired or cancelled | `denied`: use a new key |
+
+The same key with **different arguments**, or from **another agent**, is refused. Keys are matched across runs and restarts.
+
+```python
+@harness.action(idempotency="required")          # refuse calls without an application key
+async def place_order(symbol: str, qty: int) -> dict:
+    key = current_idempotency_key()               # pass it on, e.g. as the broker's client order ID
+    ...
+```
+
+**After a crash.** The harness commits `EXECUTING` before calling your function (write-ahead). If the process dies in between, the action stays `EXECUTING`. At startup, call:
+
+```python
+harness.recover(agent="payments-bot")   # -> the actions that were cut off
+```
+
+Those actions become `requires_reconciliation`, and their runs `recovery_required`. They are never resent. Call it only when no other process is running that agent: an action running elsewhere looks the same as one that was cut off.
+
+**Limit:** this guarantees the harness doesn't send a call twice. Whether the outside system did the work once is a separate question. Pass the key on with `current_idempotency_key()` where the service supports it, and settle unknown outcomes by checking that system (reconciliation, [#25](../../issues/25)).
 
 ## Config file
 

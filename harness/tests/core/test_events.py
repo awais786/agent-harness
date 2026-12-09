@@ -15,11 +15,11 @@ from agentic_harness_core.core.enums import (
     RunState,
 )
 from agentic_harness_core.core.events import record_event
-from agentic_harness_core.core.models import Agent, Command, Run
+from agentic_harness_core.core.models import ActionExecution, Agent, Command, Run
 from agentic_harness_core.core.storage import StorageError
 from agentic_harness_core.core.storage.sqlite import SqliteStore
 
-from .storage.factories import HUMAN, SYSTEM, build_graph
+from .storage.factories import HUMAN, SYSTEM, Graph, build_graph
 
 
 @pytest.fixture
@@ -242,3 +242,50 @@ def test_event_repository_exposes_no_update_or_delete(store: SqliteStore) -> Non
     with store.read() as tx:
         assert not hasattr(tx.events, "update")
         assert not hasattr(tx.events, "delete")
+
+
+def _approval_setup(store: SqliteStore) -> tuple[Graph, ActionExecution]:
+    g = build_graph()
+    pending = g.execution.model_copy(update={"state": ActionState.PENDING})
+    with store.transaction() as tx:
+        tx.agents.insert(g.agent)
+        tx.runs.insert(g.run)
+        record_event(tx, type=EventType.RUN_CREATED, run=g.run, actor=SYSTEM)
+        tx.action_executions.insert(pending)
+        record_event(tx, type=EventType.ACTION_REQUESTED, run=g.run, actor=SYSTEM)
+    return g, pending
+
+
+def test_an_action_transition_describes_the_approval_beside_it(store: SqliteStore) -> None:
+    """An approval's status moves with its action's state; that transition's event covers both."""
+    g, pending = _approval_setup(store)
+    waiting = pending.model_copy(update={"state": ActionState.WAITING_APPROVAL})
+    with store.transaction() as tx:
+        tx.approvals.insert(g.approval)
+        assert tx.action_executions.update(waiting)
+        record_event(tx, type=EventType.ACTION_APPROVAL_REQUESTED, run=g.run, actor=SYSTEM)
+
+
+def test_an_approval_change_alone_still_needs_an_event(store: SqliteStore) -> None:
+    g, _ = _approval_setup(store)
+    with pytest.raises(StorageError, match="without an event"), store.transaction() as tx:
+        tx.approvals.insert(g.approval)  # no action transition beside it, no event
+
+
+def test_one_transition_covers_only_one_approval_change(store: SqliteStore) -> None:
+    g, pending = _approval_setup(store)
+    waiting = pending.model_copy(update={"state": ActionState.WAITING_APPROVAL})
+    second = g.approval.model_copy(update={"id": "second-approval"})
+    with pytest.raises(StorageError, match="without an event"), store.transaction() as tx:
+        tx.approvals.insert(g.approval)
+        tx.approvals.insert(second)
+        assert tx.action_executions.update(waiting)
+        record_event(tx, type=EventType.ACTION_APPROVAL_REQUESTED, run=g.run, actor=SYSTEM)
+
+
+def test_the_transition_still_needs_its_own_event(store: SqliteStore) -> None:
+    g, pending = _approval_setup(store)
+    waiting = pending.model_copy(update={"state": ActionState.WAITING_APPROVAL})
+    with pytest.raises(StorageError, match="without an event"), store.transaction() as tx:
+        tx.approvals.insert(g.approval)
+        assert tx.action_executions.update(waiting)

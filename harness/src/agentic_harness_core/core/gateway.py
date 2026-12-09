@@ -28,6 +28,7 @@ from pydantic import BaseModel, ConfigDict, JsonValue, TypeAdapter, ValidationEr
 
 from agentic_harness_core.core.action_states import transition_action
 from agentic_harness_core.core.actions import ActionRegistry, RegisteredAction
+from agentic_harness_core.core.approvals import ApprovalManager, binding_hash
 from agentic_harness_core.core.budgets import charge_call, charge_execution, record_breach
 from agentic_harness_core.core.enums import (
     ActionState,
@@ -87,6 +88,8 @@ class GatewayResult(BaseModel):
     action_execution_id: str | None = None
     result: JsonObject | None = None
     error: GatewayError | None = None
+    approval_id: str | None = None
+    """Set when the call needs a human decision: the approval to decide (H-13)."""
 
 
 def idempotency_key(run_id: str, action_name: str, step_seq: int) -> str:
@@ -107,11 +110,13 @@ class ActionGateway:
         registry: ActionRegistry,
         policy: PolicyEvaluator,
         secrets: SecretValues | None = None,
+        approvals: ApprovalManager | None = None,
     ) -> None:
         self._store = store
         self._registry = registry
         self._policy = policy
         self._secrets = secrets if secrets is not None else SecretValues()
+        self._approvals = approvals if approvals is not None else ApprovalManager(store)
 
     async def call(
         self, run_id: str, action: str, arguments: Mapping[str, object], *, agent: Principal
@@ -227,14 +232,28 @@ class ActionGateway:
                 )  # fmt: skip
                 return _denied(action, verdict.reason, execution.id)
             if verdict.outcome is PolicyOutcome.REQUIRE_APPROVAL:
+                approval = self._approvals.request(
+                    tx,
+                    execution,
+                    binding=binding_hash(
+                        plain,
+                        action=definition.name,
+                        action_version=definition.version,
+                        policy=verdict.policy_name,
+                        policy_version=verdict.policy_version,
+                    ),
+                    context={"reason": verdict.reason, "policy": verdict.policy_name,
+                             "policy_version": verdict.policy_version},
+                )  # fmt: skip
                 execution = transition_action(
                     tx, execution, ActionState.WAITING_APPROVAL, run=run, actor=HARNESS_ACTOR,
-                    payload=decision_payload,
+                    payload={**decision_payload, "approval_id": approval.id},
                 )  # fmt: skip
                 return GatewayResult(
                     status=GatewayStatus.APPROVAL_REQUIRED,
                     action=action,
                     action_execution_id=execution.id,
+                    approval_id=approval.id,
                     error=GatewayError(
                         category=FailureCategory.AUTHORIZATION, message=verdict.reason
                     ),

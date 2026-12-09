@@ -194,8 +194,6 @@ sqlite3 support.db "SELECT outcome, policy_name, reason FROM policy_decisions;"
 
 That is the whole pattern: **tools** (`@harness.action`), **rules** (`add_policy`), and **route every tool call** through `dispatch_openai` (or `dispatch_anthropic` for Claude). Swap in your own tools and rules.
 
-The pattern: **tools** (`@harness.action`), **rules** (`add_policy`), and **every tool call** through `dispatch_openai` (or `dispatch_anthropic` for Claude).
-
 ## Actions
 
 A normal `async` function. The type hints and docstring become the tool schema the model sees; inputs are validated before anything else.
@@ -211,7 +209,7 @@ async def transfer_money(amount: int, to_account: str, api_key: Secret) -> dict:
 
 - `timeout_seconds`: a timeout after the function started is **outcome unknown**, not failed.
 - `version`: bump it when behaviour changes; it is recorded with every call and approval.
-- `Secret` arguments are stored apart and shown as `***` everywhere else, including results and log lines (`harness.redact_logs()`).
+- `Secret` arguments are stored apart and shown as `***` everywhere else, including results and log lines (`harness.redact_logs()`). The one exception is on purpose: `agent-harness approvals inspect` and the approve/reject prompt show the plain arguments, so an approver sees exactly what they approve.
 - Raise `ExternalServiceError` when you know nothing happened (→ `failed`) and `OutcomeUnknownError` when it may have (→ `outcome_unknown`). Errors from httpx and requests are classified for you.
 
 ## Rules (policies)
@@ -300,7 +298,7 @@ harness:
   security: { approval_timeout_seconds: 300 }
 agents:
   - { name: payments-bot }
-approvers: [alice]
+approvers: [alice]          # OS login names: the CLI decides as the user running it
 ```
 
 ```python
@@ -326,7 +324,7 @@ transfer approved by alice
 - Refused, and recorded: an approval already decided or expired, someone not in `approvers`, the run's own agent, or arguments changed since the request. Of two people deciding at once, exactly one wins.
 - With no approvers, nobody could ever decide, so requests expire at once.
 - In Python: `harness.approvals.decide(approval_id, "approve", "alice")`.
-- **Limit:** the real boundary is the operating system. Run the agent as a different OS user (or in a container) from the approvers, and don't let it write the config or database.
+- **Limit:** the real boundary is the operating system. Run the agent as a different OS user (or in a container) from the approvers, and keep the config and database out of its reach, read and write: the database holds the plain arguments, secrets included.
 
 ## Duplicates, unknown outcomes and verification
 
@@ -351,7 +349,7 @@ async def find_transfer(request: ReconcileRequest) -> Reconciliation:
     return Reconciliation.succeeded({"reference": found.id})
 ```
 
-At startup, after a crash: `harness.recover(agent="payments-bot")`, then `await harness.reconcile_all(agent="payments-bot")`. Cut-off actions are never resent, and the conversation is never replayed.
+At startup, after a crash: `harness.recover(agent="payments-bot")`, then `await harness.reconcile_all(agent="payments-bot")`. Cut-off actions are never resent, and the conversation is never replayed. Approvals a stopped call was waiting for are expired (its run fails), and decisions sent for them afterwards are refused, so nothing hangs or runs late.
 
 **Verification.** "Done" is a claim. A verifier checks the real system right after the action succeeds:
 

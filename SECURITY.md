@@ -13,7 +13,7 @@ Include what you found, how to reproduce it, and the impact you expect. We aim t
 
 In scope: anything that lets an action bypass the Action Gateway, policy or approval checks; approval forgery or reuse; secret values leaking into events, logs or API responses; duplicate execution despite idempotency.
 
-Known limits of v0.1 (an agent with shell access to the harness data directory or approver keys) are documented in [ADR-06](docs/decisions/ADR-06-principals-approval-authentication.md) and are not vulnerabilities by themselves.
+Known limits of v0.1 (an agent running as an approver's OS user, or with read or write access to the harness config or data directory) are documented in [ADR-06](docs/decisions/ADR-06-principals-approval-authentication.md) and are not vulnerabilities by themselves.
 
 ## Supported versions
 

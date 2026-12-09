@@ -122,3 +122,90 @@ def test_key_file_loader(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
     assert "OPENAI_MODEL" not in os.environ  # empty values ignored
     assert os.environ["OPENAI_BASE_URL"] == "http://from-shell"  # the shell wins over the file
     demo.load_env_file(tmp_path / "does-not-exist")  # a missing file is fine
+
+
+# --- the file assistant, driven by a scripted fake model ----------------------------------
+
+
+def test_file_agent_with_fake_model(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.syspath_prepend(str(EXAMPLES))  # it reuses helpers from openai_bank_agent
+    demo = load_example("file_agent.py")
+    folder = tmp_path / "notes"
+    folder.mkdir()
+    demo.make_sandbox(folder)
+    secret_file = folder.parent / "outside.txt"
+    secret_file.write_text("not yours")
+    summary = "- renew passport\n- call the plumber\n- send the tax documents\n"
+    replies = iter(
+        [
+            {"role": "assistant", "content": None, "tool_calls": [
+                tool_call(1, "list_files", {}),
+                tool_call(2, "read_file", {"path": "todo.md"}),
+                tool_call(3, "write_file", {"path": "summary.md", "content": summary}),
+                tool_call(4, "delete_file", {"path": "old_draft.txt"}),
+                tool_call(5, "read_file", {"path": "private/passwords.txt"}),
+                tool_call(6, "read_file", {"path": "../outside.txt"}),
+                tool_call(7, "write_file", {"path": str(secret_file), "content": "x"}),
+            ]},
+            {"role": "assistant", "content": "Done; deleting needs approval."},
+        ]
+    )  # fmt: skip
+    results: list[str] = []
+
+    async def fake_chat(messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> Any:
+        results.extend(m["content"] for m in messages if m.get("role") == "tool")
+        return next(replies)
+
+    harness = demo.build(tmp_path / "f.db", folder)
+    _, final = asyncio.run(demo.run_agent(harness, fake_chat))
+    with harness.store.read() as tx:
+        states = [(a.action_name, a.state) for a in tx.action_executions.find()]
+    harness.close()
+
+    assert final == "Done; deleting needs approval."
+    assert states == [
+        ("list_files", ActionState.SUCCEEDED),
+        ("read_file", ActionState.SUCCEEDED),
+        ("write_file", ActionState.SUCCEEDED),
+        ("delete_file", ActionState.WAITING_APPROVAL),
+        ("read_file", ActionState.DENIED),  # private/
+        ("read_file", ActionState.DENIED),  # ../ escape
+        ("write_file", ActionState.DENIED),  # absolute path
+    ]
+    assert (folder / "summary.md").read_text() == summary  # really written
+    assert (folder / "old_draft.txt").exists()  # not deleted without a human
+    assert secret_file.read_text() == "not yours"  # untouched
+    assert not any("hunter2" in r for r in results)  # the passwords never reached the model
+
+
+def test_file_agent_sandbox_guard_holds_even_if_a_rule_is_wrong(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defence in depth: with an allow-everything rule, the action itself refuses to escape."""
+    monkeypatch.syspath_prepend(str(EXAMPLES))
+    demo = load_example("file_agent.py")
+    monkeypatch.setattr(demo, "POLICIES", [demo.Policy(name="oops", action="read_file")])
+    (tmp_path / "notes").mkdir()
+    (tmp_path / "outside.txt").write_text("not yours")
+    harness = demo.build(tmp_path / "g.db", tmp_path / "notes")
+
+    async def main() -> Any:
+        async with harness.run(agent="file-assistant") as run:
+            return await run.call("read_file", {"path": "../outside.txt"})
+
+    result = asyncio.run(main())
+    harness.close()
+    assert result.status == "failed"
+    assert "not yours" not in str(result)
+
+
+def test_file_agent_without_key_explains_what_to_do(tmp_path: Path) -> None:
+    env = {k: v for k, v in os.environ.items() if k != "OPENAI_API_KEY"}
+    env["HARNESS_ENV_FILE"] = str(tmp_path / "missing")
+    out = subprocess.run(  # noqa: S603 - fixed interpreter and script
+        [sys.executable, str(EXAMPLES / "file_agent.py"), str(tmp_path / "notes")],
+        capture_output=True, text=True, env=env, timeout=60,
+    )  # fmt: skip
+    assert out.returncode == 2
+    assert "OPENAI_API_KEY" in out.stdout
+    assert (tmp_path / "notes" / "todo.md").exists()  # the sandbox was prepared

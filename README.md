@@ -42,6 +42,12 @@ Or without a file: `OPENAI_API_KEY=sk-... uv run python examples/openai_bank_age
 
 The model decides which tools to call; every call goes through the harness. Set `OPENAI_MODEL` to choose a model (default `gpt-4o-mini`), or `OPENAI_BASE_URL` for any OpenAI-compatible server such as Ollama.
 
+Another small agent, a file assistant in a sandbox folder (reading and writing plain files allowed; `private/` and `../` denied; deleting needs a human):
+
+```bash
+uv run python examples/file_agent.py ~/harness-sandbox   # then open the folder and look
+```
+
 ## Development
 
 ```bash

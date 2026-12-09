@@ -1,43 +1,31 @@
-"""Approval manager (H-13, spec FR-05, ADR-05, ADR-06).
+"""Approval manager (H-13, spec FR-05, ADR-05, ADR-06 as amended).
 
 When a policy says REQUIRE_APPROVAL, the gateway asks the manager for an `Approval`: a
 request bound to the exact call by `binding_hash` (the plain canonical arguments, action
 name and version, policy name and version). It is decided once, before it expires, by a
-registered human approver:
+named human approver:
 
-    key = new_private_key()                              # the approver keeps this secret
-    harness.add_approver("alice", public_key_text(key))  # the harness holds only this
-    signed = sign_decision(key, approval, "approve", "alice")
-    harness.approvals.decide(signed)
+    harness.add_approver("alice")                        # or `approvers: [alice]` in config
+    harness.approvals.decide(approval.id, "approve", "alice")
+    # from a terminal: agent-harness approvals approve <id>
 
-Why signatures (ADR-06): the harness keeps only public keys, so nothing in the agent's
-environment can produce a valid decision, and a decision can't be moved to another approval
-or to changed arguments. `verify` re-checks a stored decision against the current records,
-so a database edit that marks an approval APPROVED is detected and not executed (H-14).
+Every check in `decide`, in order: the approval exists, is still PENDING, its action is
+still waiting, it has not expired, the principal is a registered approver and is not the
+run's agent, and the stored arguments still produce the approval's binding hash. The
+decision is then applied by compare-and-set, so of two racing approvers exactly one wins.
+Refused attempts are recorded as `command.received` with the reason. `verify` re-checks an
+approved decision against the stored records just before execution.
 
-Every check in `decide`, in order: the approval exists, is still PENDING, has not expired,
-the principal is a registered approver, is not the run's agent, the signature matches this
-approval and is valid, and the stored arguments still produce the approval's binding hash.
-The decision is then applied by compare-and-set, so of two racing approvers exactly one
-wins. Refused attempts are recorded as `command.received` with the reason.
-
-Documented v0.1 limits (ADR-06): if the agent can read an approver's private key, or write
-the list of approvers, approvals can't be guaranteed. OS-user or container separation is
-the real boundary; signatures make a direct database edit detectable, not impossible.
+v0.1 limit (ADR-06): OS-user or container separation is the real boundary. An agent running
+as an approver's OS user, or able to write the database or config, can approve itself.
 """
 
-import base64
-import binascii
 import hashlib
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from typing import Literal
-
-from cryptography.exceptions import InvalidSignature
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
-from pydantic import BaseModel, ConfigDict
 
 from agentic_harness_core.core.action_states import transition_action
 from agentic_harness_core.core.enums import (
@@ -48,7 +36,6 @@ from agentic_harness_core.core.enums import (
     EventType,
     FailureCategory,
 )
-from agentic_harness_core.core.errors import HarnessError
 from agentic_harness_core.core.events import record_event
 from agentic_harness_core.core.models import (
     HARNESS_ACTOR,
@@ -61,18 +48,7 @@ from agentic_harness_core.core.models import (
 )
 from agentic_harness_core.core.storage import Store, Transaction
 
-__all__ = [
-    "ApprovalManager",
-    "Decision",
-    "DecisionResult",
-    "SignedDecision",
-    "binding_hash",
-    "load_private_key",
-    "new_private_key",
-    "private_key_text",
-    "public_key_text",
-    "sign_decision",
-]
+__all__ = ["ApprovalManager", "Decision", "DecisionResult", "binding_hash"]
 
 Decision = Literal["approve", "reject"]
 _DECIDED: Mapping[Decision, ApprovalStatus] = {
@@ -81,7 +57,7 @@ _DECIDED: Mapping[Decision, ApprovalStatus] = {
 }
 
 
-# --- binding and canonical bytes --------------------------------------------------------------
+# --- binding --------------------------------------------------------------
 
 
 def _canonical(value: object) -> bytes:
@@ -107,104 +83,6 @@ def binding_hash(
     ).hexdigest()
 
 
-def _timestamp(moment: datetime) -> str:
-    return moment.astimezone(UTC).isoformat(timespec="microseconds")
-
-
-def _decision_bytes(
-    approval_id: str, binding: str, decision: Decision, principal_id: str, decided_at: datetime
-) -> bytes:
-    return _canonical(
-        {
-            "approval_id": approval_id,
-            "binding_hash": binding,
-            "decision": decision,
-            "principal_id": principal_id,
-            "decided_at": _timestamp(decided_at),
-        }
-    )
-
-
-# --- keys -----------------------------------------------------------------------------------
-
-
-def new_private_key() -> Ed25519PrivateKey:
-    """A new approver key. Keep it outside the harness data directory (ADR-06)."""
-    return Ed25519PrivateKey.generate()
-
-
-def private_key_text(key: Ed25519PrivateKey) -> str:
-    return base64.b64encode(key.private_bytes_raw()).decode()
-
-
-def public_key_text(key: Ed25519PrivateKey) -> str:
-    """The text to register with `harness.add_approver`."""
-    return base64.b64encode(key.public_key().public_bytes_raw()).decode()
-
-
-def _decode(text: str) -> bytes:
-    return base64.b64decode(text.encode(), validate=True)
-
-
-def load_private_key(text: str) -> Ed25519PrivateKey:
-    try:
-        return Ed25519PrivateKey.from_private_bytes(_decode(text))
-    except (ValueError, binascii.Error):
-        raise HarnessError("not a valid Ed25519 private key") from None
-
-
-def load_public_key(text: str) -> Ed25519PublicKey:
-    try:
-        return Ed25519PublicKey.from_public_bytes(_decode(text))
-    except (ValueError, binascii.Error):
-        raise HarnessError("not a valid Ed25519 public key") from None
-
-
-# --- signed decisions -----------------------------------------------------------------------
-
-
-class SignedDecision(BaseModel):
-    """An approver's decision on one approval, with their Ed25519 signature (base64)."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    approval_id: str
-    binding_hash: str
-    decision: Decision
-    principal_id: str
-    decided_at: datetime
-    signature: str
-
-
-def sign_decision(
-    key: Ed25519PrivateKey,
-    approval: Approval,
-    decision: Decision,
-    principal_id: str,
-    *,
-    decided_at: datetime | None = None,
-) -> SignedDecision:
-    """Sign `decision` on `approval` as `principal_id`. Runs where the approver's key is."""
-    moment = decided_at or utc_now()
-    message = _decision_bytes(approval.id, approval.binding_hash, decision, principal_id, moment)
-    return SignedDecision(
-        approval_id=approval.id,
-        binding_hash=approval.binding_hash,
-        decision=decision,
-        principal_id=principal_id,
-        decided_at=moment,
-        signature=base64.b64encode(key.sign(message)).decode(),
-    )
-
-
-def _signature_valid(public_key: Ed25519PublicKey, signature: str, message: bytes) -> bool:
-    try:
-        public_key.verify(_decode(signature), message)
-    except (InvalidSignature, ValueError, binascii.Error):
-        return False
-    return True
-
-
 @dataclass(frozen=True)
 class DecisionResult:
     applied: bool
@@ -220,11 +98,11 @@ class ApprovalManager:
     def __init__(self, store: Store, *, timeout_seconds: float = 300) -> None:
         self._store = store
         self.timeout_seconds = timeout_seconds
-        self._approvers: dict[str, Ed25519PublicKey] = {}
+        self._approvers: set[str] = set()
 
-    def add_approver(self, principal_id: str, public_key: str) -> None:
-        """Register a human approver by their public key (from `public_key_text`)."""
-        self._approvers[principal_id] = load_public_key(public_key)
+    def add_approver(self, principal_id: str) -> None:
+        """Allow `principal_id` (a person, by name) to decide approvals."""
+        self._approvers.add(principal_id)
 
     @property
     def has_approvers(self) -> bool:
@@ -279,25 +157,31 @@ class ApprovalManager:
 
     # --- deciding ------------------------------------------------------------------------
 
-    def decide(self, signed: SignedDecision, *, channel: Channel = Channel.CLI) -> DecisionResult:
-        """Check and apply a signed decision (see module docstring). Never raises for a bad
+    def decide(
+        self,
+        approval_id: str,
+        decision: Decision,
+        principal_id: str,
+        *,
+        channel: Channel = Channel.CLI,
+    ) -> DecisionResult:
+        """Check and apply a decision (see module docstring). Never raises for a bad
         decision: it is refused, and recorded if the approval exists."""
         with self._store.transaction() as tx:
-            approval = tx.approvals.get(id=signed.approval_id)
+            approval = tx.approvals.get(id=approval_id)
             if approval is None:
                 return DecisionResult(applied=False, reason="unknown approval")
-            return self.decide_in(tx, approval, signed, channel=channel)
+            return self.decide_in(tx, approval, decision, principal_id, channel=channel)
 
-    def knows(self, principal_id: str) -> bool:
-        """True if `principal_id` is a registered approver here, so this process can verify
-        their decisions (commands from other approvers are left for the gateway, H-18)."""
+    def is_approver(self, principal_id: str) -> bool:
         return principal_id in self._approvers
 
     def decide_in(
         self,
         tx: Transaction,
         approval: Approval,
-        signed: SignedDecision,
+        decision: Decision,
+        principal_id: str,
         *,
         channel: Channel,
         command_id: str | None = None,
@@ -305,18 +189,18 @@ class ApprovalManager:
         """`decide`, inside the caller's transaction (used to apply command records)."""
         run = tx.runs.get(id=approval.run_id)
         assert run is not None  # an approval always belongs to a stored run  # noqa: S101
-        reason = self._refusal(tx, approval, run, signed)
+        reason = self._refusal(tx, approval, run, principal_id)
         if reason is None:
-            reason = self._apply(tx, approval, run, signed, channel, command_id)
+            reason = self._apply(tx, approval, run, decision, principal_id, channel, command_id)
         if reason is not None:
-            self._record(tx, run, approval, signed, applied=False, reason=reason,
-                         command_id=command_id)  # fmt: skip
+            self._record(tx, run, approval, decision, principal_id, applied=False,
+                         reason=reason, command_id=command_id)  # fmt: skip
             return DecisionResult(applied=False, reason=reason)
-        verb = "approved" if signed.decision == "approve" else "rejected"
-        return DecisionResult(applied=True, reason=f"{verb} by {signed.principal_id}")
+        verb = "approved" if decision == "approve" else "rejected"
+        return DecisionResult(applied=True, reason=f"{verb} by {principal_id}")
 
     def _refusal(
-        self, tx: Transaction, approval: Approval, run: Run, signed: SignedDecision
+        self, tx: Transaction, approval: Approval, run: Run, principal_id: str
     ) -> str | None:
         if approval.status is not ApprovalStatus.PENDING:
             return f"approval is already {approval.status}"
@@ -326,20 +210,11 @@ class ApprovalManager:
         if utc_now() >= approval.expires_at:
             self._expire(tx, approval, run)
             return "approval expired"
-        public_key = self._approvers.get(signed.principal_id)
-        if public_key is None:
-            return f"{signed.principal_id} is not a registered approver"
+        if principal_id not in self._approvers:
+            return f"{principal_id} is not a registered approver"
         agent = tx.agents.get(id=run.agent_id)
-        if agent is not None and signed.principal_id in (agent.name, agent.id):
+        if agent is not None and principal_id in (agent.name, agent.id):
             return "the run's agent cannot decide its own approval"
-        if signed.binding_hash != approval.binding_hash:
-            return "signature does not match this approval"
-        message = _decision_bytes(
-            approval.id, approval.binding_hash, signed.decision, signed.principal_id,
-            signed.decided_at,
-        )  # fmt: skip
-        if not _signature_valid(public_key, signed.signature, message):
-            return "invalid signature"
         if self._current_binding(tx, approval) != approval.binding_hash:
             return "arguments changed since the approval was requested"
         return None
@@ -349,26 +224,23 @@ class ApprovalManager:
         tx: Transaction,
         approval: Approval,
         run: Run,
-        signed: SignedDecision,
+        decision: Decision,
+        principal_id: str,
         channel: Channel,
         command_id: str | None,
     ) -> str | None:
-        decider = Principal(kind=ActorKind.HUMAN, id=signed.principal_id, channel=channel)
+        decider = Principal(kind=ActorKind.HUMAN, id=principal_id, channel=channel)
         decided = approval.model_copy(
-            update={
-                "status": _DECIDED[signed.decision],
-                "decided_by": decider,
-                "decided_at": signed.decided_at,
-                "signature": signed.signature,
-            }
+            update={"status": _DECIDED[decision], "decided_by": decider, "decided_at": utc_now()}
         )
         if not tx.approvals.update(decided, expect={"status": ApprovalStatus.PENDING}):
             return "decided by someone else first"
-        self._record(tx, run, approval, signed, applied=True, reason=None, command_id=command_id)
+        self._record(tx, run, approval, decision, principal_id, applied=True, reason=None,
+                     command_id=command_id)  # fmt: skip
         execution = tx.action_executions.get(id=approval.action_execution_id)
         assert execution is not None  # noqa: S101
-        payload: JsonObject = {"approval_id": approval.id, "decided_by": signed.principal_id}
-        if signed.decision == "approve":
+        payload: JsonObject = {"approval_id": approval.id, "decided_by": principal_id}
+        if decision == "approve":
             transition_action(
                 tx, execution, ActionState.AUTHORIZED, run=run, actor=decider, payload=payload
             )
@@ -376,7 +248,7 @@ class ApprovalManager:
             transition_action(
                 tx, execution, ActionState.REJECTED, run=run, actor=decider,
                 failure_category=FailureCategory.APPROVAL_REJECTED,
-                failure_message=f"rejected by {signed.principal_id}", payload=payload,
+                failure_message=f"rejected by {principal_id}", payload=payload,
             )  # fmt: skip
         return None
 
@@ -385,7 +257,8 @@ class ApprovalManager:
         tx: Transaction,
         run: Run,
         approval: Approval,
-        signed: SignedDecision,
+        decision: Decision,
+        principal_id: str,
         *,
         applied: bool,
         reason: str | None,
@@ -393,8 +266,8 @@ class ApprovalManager:
     ) -> None:
         payload: JsonObject = {
             "approval_id": approval.id,
-            "decision": signed.decision,
-            "principal": signed.principal_id,
+            "decision": decision,
+            "principal": principal_id,
             "applied": applied,
         }
         if reason is not None:
@@ -405,7 +278,7 @@ class ApprovalManager:
             tx,
             type=EventType.COMMAND_APPLIED if applied else EventType.COMMAND_RECEIVED,
             run=run,
-            actor=Principal(kind=ActorKind.HUMAN, id=signed.principal_id[:128] or "?"),
+            actor=Principal(kind=ActorKind.HUMAN, id=principal_id[:128] or "?"),
             action_execution_id=approval.action_execution_id,
             payload=payload,
         )
@@ -460,24 +333,11 @@ class ApprovalManager:
     # --- verification --------------------------------------------------------------------
 
     def verify(self, approval: Approval) -> bool:
-        """True only if `approval` carries a decision that a registered approver really
-        signed, for the arguments stored now. Used before executing (H-14)."""
-        decision: Decision
-        if approval.status is ApprovalStatus.APPROVED:
-            decision = "approve"
-        elif approval.status is ApprovalStatus.REJECTED:
-            decision = "reject"
-        else:
+        """True only if `approval` was approved by a registered approver for the arguments
+        stored now. Used just before executing (H-14)."""
+        if approval.status is not ApprovalStatus.APPROVED or approval.decided_by is None:
             return False
-        decided_by, decided_at = approval.decided_by, approval.decided_at
-        assert decided_by is not None and decided_at is not None  # model invariant  # noqa: S101
-        public_key = self._approvers.get(decided_by.id)
-        if public_key is None or approval.signature is None:
-            return False
-        message = _decision_bytes(
-            approval.id, approval.binding_hash, decision, decided_by.id, decided_at
-        )
-        if not _signature_valid(public_key, approval.signature, message):
+        if approval.decided_by.id not in self._approvers:
             return False
         with self._store.read() as tx:
             return self._current_binding(tx, approval) == approval.binding_hash

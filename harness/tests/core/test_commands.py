@@ -2,9 +2,8 @@
 
 The CLI and the API never call into the agent process: they write command records to the
 shared database. A cancel takes effect at once (the agent's next governed call is refused,
-and a waiting call stops). An approve/reject goes through the same `decide()` path as H-13;
-it is applied by the writer if it knows the approver's key, otherwise by the agent's gateway
-at its next boundary. Every command is applied at most once and is audited.
+and a waiting call stops). An approve/reject goes through the same `decide()` path as H-13
+and is applied at once. Every command is applied at most once and is audited.
 """
 
 import asyncio
@@ -13,7 +12,6 @@ from pathlib import Path
 import pytest
 
 from agentic_harness_core import Harness
-from agentic_harness_core.core.approvals import new_private_key, public_key_text, sign_decision
 from agentic_harness_core.core.enums import (
     ActionState,
     ActorKind,
@@ -28,7 +26,6 @@ from agentic_harness_core.core.errors import HarnessError
 from agentic_harness_core.core.gateway import GatewayResult, GatewayStatus
 from agentic_harness_core.core.models import Approval, ArgumentLimit, Policy, Principal
 
-ALICE = new_private_key()
 OPERATOR = Principal(kind=ActorKind.HUMAN, id="ops", channel=Channel.CLI)
 BIG = {"amount": 500, "to": "ACME"}
 LIMIT = 10
@@ -40,7 +37,7 @@ def agent_harness(db: Path, *, approvers: bool = True) -> tuple[Harness, list[in
     harness.gateway.approval_poll_seconds = 0.01
     harness.register_agent(name="payer")
     if approvers:
-        harness.add_approver("alice", public_key_text(ALICE))
+        harness.add_approver("alice")
     sent: list[int] = []
 
     @harness.action()
@@ -57,11 +54,10 @@ def agent_harness(db: Path, *, approvers: bool = True) -> tuple[Harness, list[in
     return harness, sent
 
 
-def cli(db: Path, *, approvers: bool = False) -> Harness:
-    """Another process sharing the database, like the CLI."""
+def cli(db: Path) -> Harness:
+    """Another process sharing the database, like the CLI (approvers from the config)."""
     harness = Harness.sqlite(db)
-    if approvers:
-        harness.add_approver("alice", public_key_text(ALICE))
+    harness.add_approver("alice")
     return harness
 
 
@@ -200,94 +196,63 @@ def test_cancel_stops_a_call_waiting_for_approval(tmp_path: Path) -> None:
 # --- approve / reject -----------------------------------------------------------------------
 
 
-def test_a_decision_written_by_a_process_without_keys_is_applied_by_the_gateway(
-    tmp_path: Path,
-) -> None:
-    db = tmp_path / "h.db"
-    harness, sent = agent_harness(db)
-    other = cli(db, approvers=False)
-
-    async def main() -> GatewayResult:
-        async with harness.run(agent="payer") as run:
-            call = asyncio.create_task(run.call("transfer", BIG))
-            approval = await pending_approval(harness)
-            command = other.commands.decide(sign_decision(ALICE, approval, "approve", "alice"))
-            assert command.status is CommandStatus.PENDING  # this process can't verify it
-            return await asyncio.wait_for(call, LIMIT)
-
-    result = asyncio.run(main())
-    assert result.status is GatewayStatus.SUCCEEDED
-    assert sent == [500]
-    (command,) = harness.commands.find()
-    assert command.type is CommandType.APPROVE and command.status is CommandStatus.APPLIED
-    other.close()
-    harness.close()
-
-
-def test_a_process_with_the_key_applies_the_decision_itself(tmp_path: Path) -> None:
-    db = tmp_path / "h.db"
-    harness, sent = agent_harness(db)
-    other = cli(db, approvers=True)
-
-    async def main() -> GatewayResult:
-        async with harness.run(agent="payer") as run:
-            call = asyncio.create_task(run.call("transfer", BIG))
-            approval = await pending_approval(harness)
-            command = other.commands.decide(sign_decision(ALICE, approval, "reject", "alice"))
-            assert command.status is CommandStatus.APPLIED
-            return await asyncio.wait_for(call, LIMIT)
-
-    result = asyncio.run(main())
-    assert result.status is GatewayStatus.REJECTED
-    assert sent == []
-    other.close()
-    harness.close()
-
-
-def test_a_bad_decision_command_is_rejected_by_the_gateway(tmp_path: Path) -> None:
+def decide_while_waiting(
+    tmp_path: Path, decisions: list[tuple[str, str]]
+) -> tuple[GatewayResult, list[int], list[CommandStatus]]:
+    """The agent waits for an approval; another process writes `decisions` in order."""
     db = tmp_path / "h.db"
     harness, sent = agent_harness(db)
     other = cli(db)
-    mallory = new_private_key()
+    statuses: list[CommandStatus] = []
 
-    async def main() -> tuple[GatewayResult, str]:
+    async def main() -> GatewayResult:
         async with harness.run(agent="payer") as run:
             call = asyncio.create_task(run.call("transfer", BIG))
             approval = await pending_approval(harness)
-            command = other.commands.decide(sign_decision(mallory, approval, "approve", "alice"))
-            for _ in range(500):  # the gateway picks it up while waiting
-                if harness.commands.get(command.id).status is not CommandStatus.PENDING:  # type: ignore[union-attr]
-                    break
-                await asyncio.sleep(0.005)
-            harness.approvals.decide(sign_decision(ALICE, approval, "reject", "alice"))
-            return await asyncio.wait_for(call, LIMIT), command.id
+            for decision, who in decisions:
+                command = other.commands.decide(approval.id, decision, who)  # type: ignore[arg-type]
+                statuses.append(command.status)
+            return await asyncio.wait_for(call, LIMIT)
 
-    result, command_id = asyncio.run(main())
-    stored = harness.commands.get(command_id)
-    assert stored is not None and stored.status is CommandStatus.REJECTED
-    assert stored.rejection_reason == "invalid signature"
-    assert result.status is GatewayStatus.REJECTED  # the forged approve never counted
-    assert sent == []
+    result = asyncio.run(main())
     other.close()
+    harness.close()
+    return result, sent, statuses
+
+
+def test_an_approval_from_another_process_lets_the_waiting_call_run(tmp_path: Path) -> None:
+    result, sent, statuses = decide_while_waiting(tmp_path, [("approve", "alice")])
+    assert result.status is GatewayStatus.SUCCEEDED
+    assert sent == [500]
+    assert statuses == [CommandStatus.APPLIED]
+
+
+def test_a_rejection_from_another_process_stops_the_waiting_call(tmp_path: Path) -> None:
+    result, sent, statuses = decide_while_waiting(tmp_path, [("reject", "alice")])
+    assert result.status is GatewayStatus.REJECTED
+    assert sent == []
+    assert statuses == [CommandStatus.APPLIED]
+
+
+def test_a_decision_by_someone_who_is_not_an_approver_is_rejected(tmp_path: Path) -> None:
+    db = tmp_path / "h.db"
+    result, sent, statuses = decide_while_waiting(
+        tmp_path, [("approve", "mallory"), ("reject", "alice")]
+    )
+    assert statuses == [CommandStatus.REJECTED, CommandStatus.APPLIED]
+    assert result.status is GatewayStatus.REJECTED  # mallory's approve never counted
+    assert sent == []
+    harness = Harness.sqlite(db)
+    (refused, _) = harness.commands.find()
+    assert refused.type is CommandType.APPROVE
+    assert refused.rejection_reason == "mallory is not a registered approver"
     harness.close()
 
 
 def test_decision_for_an_unknown_approval(tmp_path: Path) -> None:
-    db = tmp_path / "h.db"
-    harness, _ = agent_harness(db)
-    harness.gateway.wait_for_approval = False
-
-    async def main() -> str | None:
-        async with harness.run(agent="payer") as run:
-            return (await run.call("transfer", BIG)).approval_id
-
-    approval = harness.approvals.get(asyncio.run(main()) or "")
-    assert approval is not None
-    signed = sign_decision(ALICE, approval, "approve", "alice").model_copy(
-        update={"approval_id": "nope"}
-    )
+    harness, _ = agent_harness(tmp_path / "h.db")
     with pytest.raises(HarnessError, match="unknown approval"):
-        harness.commands.decide(signed)
+        harness.commands.decide("nope", "approve", "alice")
     harness.close()
 
 
@@ -301,40 +266,6 @@ def test_pending_and_find_filter_by_run(tmp_path: Path) -> None:
     applied = harness.commands.apply_pending(two.id)
     assert [c.run_id for c in applied] == [two.id]
     assert [c.run_id for c in harness.commands.pending()] == [one.id]
-    harness.close()
-
-
-def test_a_process_without_the_key_leaves_a_decision_pending(tmp_path: Path) -> None:
-    db = tmp_path / "h.db"
-    harness, _ = agent_harness(db)
-    harness.gateway.wait_for_approval = False
-    other = cli(db, approvers=False)
-
-    async def main() -> str | None:
-        async with harness.run(agent="payer") as run:
-            return (await run.call("transfer", BIG)).approval_id
-
-    approval = harness.approvals.get(asyncio.run(main()) or "")
-    assert approval is not None
-    command = other.commands.decide(sign_decision(ALICE, approval, "approve", "alice"))
-    assert other.commands.apply_pending() == []  # can't verify: left for the gateway
-    assert other.commands.get(command.id).status is CommandStatus.PENDING  # type: ignore[union-attr]
-    other.close()
-    harness.close()
-
-
-def test_reconcile_commands_are_left_for_the_process_with_the_reconciler(tmp_path: Path) -> None:
-    from agentic_harness_core.core.events import record_event
-    from agentic_harness_core.core.models import Command
-
-    harness, _ = agent_harness(tmp_path / "h.db")
-    run = harness.create_run("payer")
-    command = Command(type=CommandType.RECONCILE, run_id=run.id, target_id=run.id,
-                      principal=OPERATOR)  # fmt: skip
-    with harness.store.transaction() as tx:
-        tx.commands.insert(command)
-        record_event(tx, type=EventType.COMMAND_RECEIVED, run=run, actor=OPERATOR)
-    assert harness.commands.apply(command.id, authoritative=True).status is CommandStatus.PENDING
     harness.close()
 
 

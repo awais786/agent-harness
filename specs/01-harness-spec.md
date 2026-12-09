@@ -184,7 +184,7 @@ An approval request includes approval ID, run ID, action execution ID, action na
 - Never claim exactly-once execution without external idempotency or status lookup.
 
 ### FR-07 Budgets
-Max run duration, governed action calls, executions and retries; cost/token limits only when the connector supplies reliable usage.
+Max run duration, governed action calls and executions; cost/token limits only when the connector supplies reliable usage.
 
 Enforcement happens at gateway calls. The harness cannot see tool calls or tokens that don't pass through it; the docs say so.
 
@@ -234,13 +234,12 @@ project:
   environment: development
 harness:
   storage: { backend: sqlite, path: .harness/data.db }
-  execution: { max_duration_seconds: 300, max_action_calls: 30, max_retries: 2 }
+  execution: { max_duration_seconds: 300, max_action_calls: 30 }
   security: { default_action: deny, require_policy: true, approval_timeout_seconds: 300 }
   observability: { enabled: true, redact_secrets: true }
 agents:
   - { name: demo-agent, runtime: python, enabled: true }
-approvers:                       # public keys only (ADR-06)
-  - { principal_id: alice, public_key: "ed25519:..." }
+approvers: [alice]               # who may approve, by name (ADR-06)
 ```
 
 ### FR-13 CLI
@@ -253,9 +252,7 @@ agent-harness runs list | inspect <run-id>
 agent-harness runs cancel <run-id>            # writes a command record
 agent-harness actions list <run-id>
 agent-harness approvals list | inspect <id> | approve <id> | reject <id>
-agent-harness reconcile <action-execution-id> # writes a command record
 agent-harness eval run
-agent-harness keys init                       # create an approver Ed25519 key pair (ADR-06)
 agent-harness serve                           # requires [server] extra
 ```
 
@@ -314,7 +311,7 @@ harness.add_policy(Policy(name="sensitive", approval="required"))
 @harness.action(name="get_portfolio")
 async def get_portfolio() -> dict: ...
 
-@harness.action(name="transfer_money", policy="sensitive", idempotency="required")
+@harness.action(name="transfer_money", policy="sensitive")
 async def transfer_money(amount: int) -> dict: ...
 
 # Any runtime: expose actions as MCP tools...
@@ -328,7 +325,7 @@ async with harness.run(agent="demo-agent") as run:
 
 ## 10. Technology
 
-Python 3.12+, uv, Pydantic, asyncio, SQLite (in-house SQL migrations, ADR-02), cryptography (Ed25519 approval signatures, ADR-06), Typer, pytest, ruff, mypy. Extras: `server` (FastAPI, uvicorn), `claude` (Claude Agent SDK), `mcp` (MCP SDK).
+Python 3.12+, uv, Pydantic, asyncio, SQLite (in-house SQL migrations, ADR-02), Typer, pytest, ruff, mypy. Extras: `server` (FastAPI, uvicorn), `claude` (Claude Agent SDK), `mcp` (MCP SDK).
 
 Not in v0.1: Django, Redis, Celery, distributed workers, Kubernetes, vector databases.
 

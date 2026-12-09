@@ -102,7 +102,7 @@ def test_readme_example_rules_are_valid(tmp_path: Path) -> None:
     from agentic_harness_core import Harness
 
     rule_blocks = [blocks[0] for blocks in blocks_after(RULES_MARKER)]
-    assert len(rule_blocks) == 4
+    assert len(rule_blocks) == 2
     for i, (lang, code) in enumerate(rule_blocks):
         assert lang == "python"
         harness = Harness.sqlite(tmp_path / f"rules{i}.db")

@@ -8,14 +8,12 @@ Rules:
 - Unknown keys anywhere are refused, so a typo can't quietly turn a control off.
 - Required security controls can't be switched off (`default_action: deny`,
   `require_policy: true`, `redact_secrets: true`).
-- No secrets: approvers are public keys only (ADR-06), and a private key is refused.
+- Approvers are listed by name (ADR-06): `approvers: [alice, bob]`.
 - Errors name the setting (`harness.security.default_action: ...`) and never echo a value.
 
 Paths are relative to the config file. Only `project.name` is required.
 """
 
-import base64
-import binascii
 from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
@@ -28,16 +26,11 @@ from agentic_harness_core.core.errors import HarnessError
 
 __all__ = [
     "AgentConfig",
-    "ApproverConfig",
     "ConfigError",
     "ExecutionConfig",
     "HarnessConfig",
     "load_config",
 ]
-
-PUBLIC_KEY_PREFIX = "ed25519:"
-_PRIVATE_PREFIXES = ("ed25519-private:", "-----BEGIN")
-_KEY_FORMAT = f'expected "{PUBLIC_KEY_PREFIX}<base64 public key>"'
 
 
 class ConfigError(HarnessError):
@@ -74,7 +67,6 @@ class ExecutionConfig(_Section):
     max_duration_seconds: Annotated[float, Field(gt=0)] | None = None
     max_action_calls: Annotated[int, Field(ge=1)] | None = None
     max_executions: Annotated[int, Field(ge=1)] | None = None
-    max_retries: Annotated[int, Field(ge=0)] | None = None
 
 
 class SecurityConfig(_Section):
@@ -107,42 +99,17 @@ class AgentConfig(_Section):
     enabled: bool = True
 
 
-class ApproverConfig(_Section):
-    principal_id: Annotated[str, Field(min_length=1, max_length=128)]
-    public_key: str
-
-    @field_validator("public_key")
-    @classmethod
-    def _public_only(cls, value: str) -> str:
-        if value.startswith(_PRIVATE_PREFIXES):
-            raise ValueError("this is a private key: put only the public key in config")
-        if not value.startswith(PUBLIC_KEY_PREFIX):
-            raise ValueError(_KEY_FORMAT)
-        try:
-            raw = base64.b64decode(value.removeprefix(PUBLIC_KEY_PREFIX), validate=True)
-        except (binascii.Error, ValueError):
-            raise ValueError(_KEY_FORMAT) from None
-        if len(raw) != 32:  # an Ed25519 public key is 32 raw bytes
-            raise ValueError(_KEY_FORMAT)
-        return value
-
-    @property
-    def key_text(self) -> str:
-        """The key as `harness.add_approver` takes it."""
-        return self.public_key.removeprefix(PUBLIC_KEY_PREFIX)
-
-
 class HarnessConfig(_Section):
     project: ProjectConfig
     harness: HarnessSection = HarnessSection()
     agents: list[AgentConfig] = []
-    approvers: list[ApproverConfig] = []
+    approvers: list[Annotated[str, Field(min_length=1, max_length=128)]] = []
 
     @model_validator(mode="after")
     def _unique(self) -> "HarnessConfig":
         for kind, names in (
             ("agent", [a.name for a in self.agents]),
-            ("approver", [a.principal_id for a in self.approvers]),
+            ("approver", list(self.approvers)),
         ):
             repeated = sorted(n for n, count in Counter(names).items() if count > 1)
             if repeated:

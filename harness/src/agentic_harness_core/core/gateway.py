@@ -37,7 +37,6 @@ from agentic_harness_core.core.approvals import ApprovalManager, binding_hash
 from agentic_harness_core.core.budgets import (
     charge_call,
     charge_execution,
-    charge_retry,
     record_breach,
 )
 from agentic_harness_core.core.commands import Commands
@@ -211,7 +210,6 @@ class ActionGateway:
         """Request `action` with `arguments` on behalf of the agent running `run_id`.
         `idempotency_key` comes from the application, never the agent (ADR-08)."""
         self._apply_commands(run_id)  # ADR-01: e.g. a cancel from the CLI counts from now
-        await self._reconciliations.reconcile_pending()  # reconcile requests from the CLI
         result = await self._call(run_id, action, arguments, agent, idempotency_key)
         if result.action_execution_id is not None and result.idempotency_key is None:
             with self._store.read() as tx:
@@ -241,9 +239,8 @@ class ActionGateway:
         return result
 
     def _apply_commands(self, run_id: str) -> None:
-        """Apply this run's pending command records (H-18). The gateway is authoritative:
-        a decision it can't verify is rejected, not left pending."""
-        self._commands.apply_pending(run_id, authoritative=True)
+        """Apply this run's pending command records (H-18), e.g. a cancel from the CLI."""
+        self._commands.apply_pending(run_id)
 
     # --- steps 1-6: everything before the external call, in one short transaction -------------
 
@@ -299,19 +296,12 @@ class ActionGateway:
             if key is not None and not 1 <= len(key) <= 256:
                 return self._refuse(tx, run, action, "idempotency key must be 1 to 256 characters",
                                     FailureCategory.POLICY)  # fmt: skip
-            if key is None and definition.idempotency == "required":
-                return self._refuse(
-                    tx, run, action,
-                    f"{definition.name} needs an idempotency key from the application",
-                    FailureCategory.POLICY,
-                )  # fmt: skip
             if key is not None:
-                attempts = _attempts(tx, definition.name, key)
-                if attempts:
-                    answer = self._duplicate(tx, run, attempts, registered, validated)
-                    if isinstance(answer, GatewayResult):
-                        return answer
-                    key = answer  # a permitted retry: a new attempt with its own key
+                existing = tx.action_executions.find(
+                    where={"action_name": definition.name, "idempotency_key": key}
+                )
+                if existing:
+                    return self._duplicate(tx, run, existing[0], registered, validated)
             unsettled = [
                 e for state in UNKNOWN_STATES
                 for e in tx.action_executions.find(
@@ -608,43 +598,31 @@ class ActionGateway:
         self,
         tx: Transaction,
         run: Run,
-        attempts: list[ActionExecution],
+        existing: ActionExecution,
         registered: RegisteredAction,
         validated: BaseModel,
-    ) -> GatewayResult | str:
-        """A call whose key was used before. Never runs the same attempt again: answered
-        from the latest attempt's state and recorded on it as a duplicate request, or, after
-        a definite failure within `max_retries` and the run's budget, the key for a new
-        attempt (`<key>#<n>`)."""
-        first, existing = attempts[0], attempts[-1]
-        key = first.idempotency_key
+    ) -> GatewayResult:
+        """A call whose key was used before: never runs again. Answered from the earlier
+        attempt's state, and recorded on it as a duplicate request. After a definite failure
+        the application retries with a new key."""
+        key = existing.idempotency_key
         name = existing.action_name
-        first_run = tx.runs.get(id=first.run_id)
+        first_run = tx.runs.get(id=existing.run_id)
         assert first_run is not None  # noqa: S101
         if first_run.agent_id != run.agent_id:
             return self._refuse(tx, run, name, f"idempotency key {key} belongs to another agent",
                                 FailureCategory.POLICY)  # fmt: skip
-        stored = tx.sensitive_arguments.get(action_execution_id=first.id)
+        stored = tx.sensitive_arguments.get(action_execution_id=existing.id)
         same = (
             stored.arguments == validated.model_dump(mode="json")
             if stored is not None
-            else first.redacted_arguments == registered.redact(validated)
+            else existing.redacted_arguments == registered.redact(validated)
         )
         if not same:
             return self._refuse(
                 tx, run, name, f"idempotency key {key} was already used with different arguments",
                 FailureCategory.POLICY,
             )  # fmt: skip
-        if (
-            existing.state is ActionState.FAILED
-            and len(attempts) - 1 < registered.definition.max_retries
-        ):
-            breach = charge_retry(tx, run)
-            if breach is None:
-                return f"{key}#{len(attempts) + 1}"
-            record_breach(tx, run, breach, actor=HARNESS_ACTOR)
-            return self._refuse(tx, run, name, breach.reason, FailureCategory.BUDGET)
-
         result: JsonObject | None = None
         error: GatewayError | None = None
         state = existing.state
@@ -661,7 +639,7 @@ class ActionGateway:
             if state is ActionState.FAILED:
                 status, category = GatewayStatus.FAILED, existing.failure_category
                 outcome = (f"an earlier attempt with this key failed: {existing.failure_message}; "
-                           "it is not retried")  # fmt: skip
+                           "use a new key to try again")  # fmt: skip
             elif state in UNKNOWN_STATES:
                 status, category = (
                     GatewayStatus.OUTCOME_UNKNOWN,
@@ -835,19 +813,6 @@ def _with_verification(answer: GatewayResult, record: Verification) -> GatewayRe
             update={"status": GatewayStatus.FAILED, "error": error, "verification": record.status}
         )
     return answer.model_copy(update={"verification": record.status})
-
-
-def _attempts(tx: Transaction, action: str, key: str) -> list[ActionExecution]:
-    """Every attempt made with `key`: the first, then its retries `<key>#2`, `<key>#3`..."""
-    attempts: list[ActionExecution] = []
-    while True:
-        attempt_key = key if not attempts else f"{key}#{len(attempts) + 1}"
-        found = tx.action_executions.find(
-            where={"action_name": action, "idempotency_key": attempt_key}
-        )
-        if not found:
-            return attempts
-        attempts.append(found[0])
 
 
 def _denied(action: str, reason: str, execution_id: str | None = None) -> GatewayResult:

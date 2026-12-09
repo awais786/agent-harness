@@ -2,21 +2,16 @@
 
     agent-harness init                       write a starter harness.yaml
     agent-harness config validate
-    agent-harness keys init [--principal P]  create an approver key pair (ADR-06)
     agent-harness agents list | inspect NAME
     agent-harness runs list | inspect ID | cancel ID
     agent-harness actions list RUN
     agent-harness approvals list | inspect ID | approve ID | reject ID
-    agent-harness reconcile ACTION           ask the agent to settle an unknown outcome
 
 IDs can be shortened to any unique prefix (lists show the first 8 characters).
 
 The CLI never calls into an agent's process (ADR-01): it opens the same database through the
-project config and writes command records. Approvals are signed with the approver's private
-key, kept outside the harness data folder in `$AGENT_HARNESS_KEY_DIR` (default
-`~/.config/agent-harness/keys`), readable only by its owner. The harness itself holds only
-public keys, from `approvers` in the config (ADR-06). The approver is
-`$AGENT_HARNESS_PRINCIPAL`, or the OS user name, or `--as`.
+project config and writes command records. The approver is `$AGENT_HARNESS_PRINCIPAL`, or
+the OS user name, or `--as`, and must be listed in `approvers` in the config (ADR-06).
 
 Plain (unredacted) arguments are shown only by `approvals inspect` and the approve/reject
 confirmation, so an approver sees exactly what they approve (ADR-05).
@@ -26,7 +21,6 @@ import getpass
 import json
 import os
 import re
-import stat
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from datetime import datetime
@@ -34,22 +28,9 @@ from pathlib import Path
 from typing import Annotated, NoReturn, Protocol
 
 import typer
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from agentic_harness_core.core.approvals import (
-    Decision,
-    load_private_key,
-    new_private_key,
-    private_key_text,
-    public_key_text,
-    sign_decision,
-)
-from agentic_harness_core.core.config import (
-    PUBLIC_KEY_PREFIX,
-    ConfigError,
-    load_config,
-    storage_path,
-)
+from agentic_harness_core.core.approvals import Decision
+from agentic_harness_core.core.config import ConfigError, load_config
 from agentic_harness_core.core.enums import (
     ActorKind,
     ApprovalStatus,
@@ -60,11 +41,9 @@ from agentic_harness_core.core.enums import (
 from agentic_harness_core.core.errors import HarnessError
 from agentic_harness_core.core.harness import Harness
 from agentic_harness_core.core.models import Approval, Principal, Run
-from agentic_harness_core.core.reconciliation import UNKNOWN_STATES
 
 __all__ = ["app", "main"]
 
-PRIVATE_KEY_PREFIX = "ed25519-private:"
 _PRINCIPAL = re.compile(r"^[A-Za-z0-9._@-]{1,128}$")
 
 app = typer.Typer(
@@ -74,14 +53,12 @@ app = typer.Typer(
     add_completion=False,
 )
 config_app = typer.Typer(help="Check the project config.", no_args_is_help=True)
-keys_app = typer.Typer(help="Approver keys (ADR-06).", no_args_is_help=True)
 agents_app = typer.Typer(help="Registered agents.", no_args_is_help=True)
 runs_app = typer.Typer(help="Agent runs.", no_args_is_help=True)
 actions_app = typer.Typer(help="Actions requested in a run.", no_args_is_help=True)
 approvals_app = typer.Typer(help="Approval requests.", no_args_is_help=True)
 for sub, name in (
     (config_app, "config"),
-    (keys_app, "keys"),
     (agents_app, "agents"),
     (runs_app, "runs"),
     (actions_app, "actions"),
@@ -96,9 +73,6 @@ ConfigOption = Annotated[
 AsOption = Annotated[
     str | None,
     typer.Option("--as", help="Approver principal (default: $AGENT_HARNESS_PRINCIPAL or you)."),
-]
-KeyOption = Annotated[
-    Path | None, typer.Option("--key", help="Private key file (default: from the key folder).")
 ]
 YesOption = Annotated[bool, typer.Option("--yes", "-y", help="Don't ask for confirmation.")]
 
@@ -187,12 +161,7 @@ def _principal(name: str | None) -> str:
     return principal
 
 
-def _key_dir() -> Path:
-    folder = os.environ.get("AGENT_HARNESS_KEY_DIR") or "~/.config/agent-harness/keys"
-    return Path(folder).expanduser()
-
-
-# --- init, config, keys -----------------------------------------------------------------
+# --- init, config -----------------------------------------------------------------
 
 _TEMPLATE = """\
 # Agent Harness project config. Checked at startup: unknown keys are refused, and the
@@ -208,7 +177,7 @@ harness:
 agents: []
   # - {{ name: my-agent, runtime: python }}
 approvers: []
-  # Run `agent-harness keys init` and paste the line it prints here (public keys only).
+  # - your-os-user-name     # who may approve, by name
 """
 
 
@@ -237,54 +206,6 @@ def config_validate(ctx: typer.Context) -> None:
         f"{path} is valid: project {config.project.name}, {len(config.agents)} agent(s), "
         f"{len(config.approvers)} approver(s)"
     )
-
-
-@keys_app.command("init")
-def keys_init(
-    ctx: typer.Context,
-    principal: Annotated[str | None, typer.Option(help="Who the key belongs to.")] = None,
-) -> None:
-    """Create your approver key pair. The private key stays in your key folder; put the
-    printed public key in the project's `approvers`."""
-    who = _principal(principal)
-    folder = _key_dir().resolve()
-    config_file = _config_path(ctx)
-    if config_file.exists():
-        try:
-            data = storage_path(load_config(config_file), config_file).parent.resolve()
-        except ConfigError as exc:
-            _fail(str(exc), 2)
-        if folder.is_relative_to(data):
-            _fail(f"keep keys outside the harness data folder ({data}): set AGENT_HARNESS_KEY_DIR")
-    path = folder / f"{who}.key"
-    if path.exists():
-        _fail(f"{path} already exists")
-    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-    folder.chmod(0o700)
-    key = new_private_key()
-    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(descriptor, "w") as file:
-        file.write(f"{PRIVATE_KEY_PREFIX}{private_key_text(key)}\n")
-    typer.echo(f"private key: {path} (only you can read it; never share it)")
-    typer.echo("add this to approvers in harness.yaml:")
-    typer.echo(
-        f'  - {{ principal_id: {who}, public_key: "{PUBLIC_KEY_PREFIX}{public_key_text(key)}" }}'
-    )
-
-
-def _load_key(who: str, key_file: Path | None) -> Ed25519PrivateKey:
-    path = key_file or _key_dir() / f"{who}.key"
-    if not path.exists():
-        _fail(f"no private key for {who} ({path}): create one with `agent-harness keys init`")
-    if stat.S_IMODE(path.stat().st_mode) & 0o077:
-        _fail(f"{path} is readable by other users: run `chmod 600 {path}`")
-    text = path.read_text().strip()
-    try:
-        if not text.startswith(PRIVATE_KEY_PREFIX):
-            raise HarnessError("missing prefix")
-        return load_private_key(text.removeprefix(PRIVATE_KEY_PREFIX))
-    except HarnessError:
-        _fail(f"{path} is not an agent-harness private key")
 
 
 # --- agents, runs, actions ----------------------------------------------------------------
@@ -419,26 +340,6 @@ def actions_list(ctx: typer.Context, run_id: str) -> None:
     )  # fmt: skip
 
 
-@app.command()
-def reconcile(ctx: typer.Context, action_id: str) -> None:
-    """Ask for an action with an unknown outcome to be reconciled. The agent's process (which
-    holds the reconciler) applies it at its next governed call or at startup."""
-    principal = Principal(kind=ActorKind.HUMAN, id=_principal(None), channel=Channel.CLI)
-    with _open(ctx) as harness:
-        with harness.store.read() as tx:
-            executions = [
-                e
-                for state in UNKNOWN_STATES
-                for e in tx.action_executions.find(where={"state": state})
-            ]
-        execution = _one("action with an unknown outcome", executions, action_id)
-        harness.commands.reconcile(execution.id, principal)
-    typer.echo(
-        f"reconciliation of {execution.action_name} {_short(execution.id)} requested: the agent "
-        "applies it at its next action or at startup (harness.reconcile_all)"
-    )
-
-
 # --- approvals ------------------------------------------------------------------------------
 
 
@@ -493,20 +394,18 @@ def _decide(
     approval_id: str,
     decision: Decision,
     who: str | None,
-    key_file: Path | None,
     yes: bool,
 ) -> None:
     principal = _principal(who)
     with _open(ctx) as harness:
         approval = _one("approval", _approvals(harness), approval_id)
-        if not harness.approvals.knows(principal):
+        if not harness.approvals.is_approver(principal):
             _fail(f"{principal} is not an approver in {_config_path(ctx)}")
-        key = _load_key(principal, key_file)
         if not yes:
             _show(harness, approval)
             if not typer.confirm(f"{decision} this as {principal}?"):
                 _fail("nothing was decided")
-        command = harness.commands.decide(sign_decision(key, approval, decision, principal))
+        command = harness.commands.decide(approval.id, decision, principal)
     if command.status is not CommandStatus.APPLIED:
         _fail(command.rejection_reason or "not applied")
     verb = "approved" if decision == "approve" else "rejected"
@@ -518,11 +417,10 @@ def approvals_approve(
     ctx: typer.Context,
     approval_id: str,
     as_: AsOption = None,
-    key: KeyOption = None,
     yes: YesOption = False,
 ) -> None:
-    """Approve a request, signed with your private key."""
-    _decide(ctx, approval_id, "approve", as_, key, yes)
+    """Approve a request."""
+    _decide(ctx, approval_id, "approve", as_, yes)
 
 
 @approvals_app.command("reject")
@@ -530,8 +428,7 @@ def approvals_reject(
     ctx: typer.Context,
     approval_id: str,
     as_: AsOption = None,
-    key: KeyOption = None,
     yes: YesOption = False,
 ) -> None:
-    """Reject a request, signed with your private key."""
-    _decide(ctx, approval_id, "reject", as_, key, yes)
+    """Reject a request."""
+    _decide(ctx, approval_id, "reject", as_, yes)

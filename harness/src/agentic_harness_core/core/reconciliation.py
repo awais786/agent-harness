@@ -14,13 +14,11 @@ the external system what happened:
 | The reconciler answers | The action becomes                         |
 |------------------------|--------------------------------------------|
 | succeeded(result)      | SUCCEEDED, with that result                |
-| not_found(reason)      | FAILED (definite: retry rules may apply)   |
+| not_found(reason)      | FAILED (definite: retry with a new key)    |
 | unknown(reason)        | REQUIRES_RECONCILIATION (it stays blocked) |
 
 A reconciler that raises, or returns anything else, counts as unknown. Ways to run it:
-`await harness.reconcile(id)`, `await harness.reconcile_all()` at startup, or a `reconcile`
-command record from the CLI, applied by the agent's process (it holds the reconcilers) at its
-next governed call or at `reconcile_all` / `reconcile_pending`.
+`await harness.reconcile(id)`, or `await harness.reconcile_all()` at startup.
 
 Events: `reconciliation.started` when a reconciler is asked, then `recovery.completed`
 (settled) or `recovery.required` (still unknown). A run left RECOVERY_REQUIRED by a crash
@@ -36,7 +34,7 @@ from pydantic import TypeAdapter, ValidationError
 from agentic_harness_core.core.action_states import transition_action
 from agentic_harness_core.core.actions import ActionRegistry
 from agentic_harness_core.core.commands import Commands
-from agentic_harness_core.core.enums import ActionState, CommandType, EventType, RunState
+from agentic_harness_core.core.enums import ActionState, EventType, RunState
 from agentic_harness_core.core.errors import ActionNotFoundError, HarnessError
 from agentic_harness_core.core.events import record_event
 from agentic_harness_core.core.models import HARNESS_ACTOR, JsonObject, Principal
@@ -221,29 +219,10 @@ class Reconciliations:
             return Reconciliation.unknown("the reconciler's result must be a JSON object")
         return answer
 
-    async def reconcile_pending(self) -> list[Reconciled]:
-        """Apply pending `reconcile` command records for actions with a reconciler here."""
-        done = []
-        for command in self._commands.pending():
-            if command.type is not CommandType.RECONCILE:
-                continue
-            with self._store.read() as tx:
-                execution = tx.action_executions.get(id=command.target_id)
-            assert execution is not None  # checked when the command was written  # noqa: S101
-            if not self.has(execution.action_name):
-                continue  # another process holds this action's reconciler
-            outcome = await self.reconcile(execution.id, by=command.principal)
-            settled = outcome.state in _SETTLED and not outcome.reason.startswith("nothing")
-            self._commands.finish(command.id, applied=settled,
-                                  reason=None if settled else outcome.reason)  # fmt: skip
-            done.append(outcome)
-        return done
-
     async def reconcile_all(self, *, agent: str | None = None) -> list[Reconciled]:
-        """Apply pending reconcile commands, then reconcile every open unknown action (of
-        `agent`'s runs, if given) that has a reconciler. Call it at startup, after
-        `harness.recover()`."""
-        done = {outcome.execution_id: outcome for outcome in await self.reconcile_pending()}
+        """Reconcile every open unknown action (of `agent`'s runs, if given) that has a
+        reconciler. Call it at startup, after `harness.recover()`."""
+        done: dict[str, Reconciled] = {}
         with self._store.read() as tx:
             runs: set[str] | None = None
             if agent is not None:
@@ -253,7 +232,6 @@ class Reconciliations:
                 e for state in UNKNOWN_STATES
                 for e in tx.action_executions.find(where={"state": state}, order_by="created_at")
                 if (runs is None or e.run_id in runs) and self.has(e.action_name)
-                and e.id not in done
             ]  # fmt: skip
         for execution in open_:
             done[execution.id] = await self.reconcile(execution.id)

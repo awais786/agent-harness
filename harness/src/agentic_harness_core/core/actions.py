@@ -19,7 +19,7 @@ registered actions, and the agent never receives the function itself (spec 6.4).
 import inspect
 from collections.abc import Awaitable, Callable, Iterator, Mapping
 from dataclasses import dataclass, field
-from typing import Annotated, Any, Final, Literal, get_args, get_origin, get_type_hints
+from typing import Annotated, Any, Final, get_args, get_origin, get_type_hints
 
 from pydantic import BaseModel, ConfigDict, ValidationError, create_model
 
@@ -158,8 +158,6 @@ class ActionRegistry:
         timeout_seconds: float | None = None,
         policy: str | None = None,
         enabled: bool = True,
-        idempotency: Literal["derived", "required"] = "derived",
-        max_retries: int = 0,
     ) -> RegisteredAction:
         """Register `function` as an action (see module docstring). Returns the registration.
 
@@ -180,8 +178,6 @@ class ActionRegistry:
                 timeout_seconds=timeout_seconds,
                 enabled=enabled,
                 policy=policy,
-                idempotency=idempotency,
-                max_retries=max_retries,
             )
         except ValidationError as exc:
             raise ActionRegistrationError(f"action {action_name!r}: {exc}") from None

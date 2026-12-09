@@ -1,28 +1,27 @@
 # ADR-06: Principals and the approval authentication path
 
-**Status:** Accepted
+**Status:** Accepted, amended 2026-12-10 (signed decisions removed)
 **Date:** 2026-12-09
 
 **Threat.** An agent with shell access in the same environment could run `agent-harness approvals approve`, call the API, or edit the database.
 
-**Decision.**
+**Decision (as amended).**
 - Principal = `{principal_id, kind: human|agent|system, channel: cli|api}`. The run's agent principal can never decide an approval.
-- **CLI (v0.1): Ed25519-signed decisions.**
-  - Each approver has an Ed25519 key pair, created with `agent-harness keys init`. The private key is stored outside the harness data directory: in the OS keychain, or in a file readable only by the operator's OS user.
-  - The harness holds only approvers' **public keys**, registered in the project config (`approvers: [{principal_id, public_key}]`). Verifying a signature needs only the public key, so nothing in the agent's environment can create one.
-  - A decision is signed over the canonical bytes of `{approval_id, binding_hash, decision, principal_id, decided_at}`. The binding hash is the one defined in ADR-05, so a signature can't be moved to another approval or to changed arguments.
-  - The gateway verifies the signature before applying a decision. A missing or invalid signature leaves the approval pending and records a `command.received` event with the rejection reason.
-  - Library: `cryptography` (a plain crypto library, allowed in core).
-- **Why not HMAC.** A shared secret must be present wherever signatures are checked, which is the agent application's process. An agent with shell access there could read it and sign its own approval.
+- **CLI (v0.1): named approvers, no signatures.**
+  - The project config lists who may approve: `approvers: [alice, bob]`.
+  - `agent-harness approvals approve <id>` decides as `$AGENT_HARNESS_PRINCIPAL`, the OS user name, or `--as`. The name must be in `approvers`.
+  - A decision is still bound to the exact request: the binding hash (ADR-05) is recomputed from the stored records when the approval is applied and again before execution, so changed arguments are refused.
+  - Decisions are single-use (compare-and-set), audited as command records (ADR-01), and expire.
 - **API (v0.3):** authenticated sessions with roles viewer, approver and operator.
-- **Documented v0.1 limits:**
-  - If the agent can read an approver's private key, approvals can't be guaranteed.
-  - If the agent can write the project config, it could register its own public key. The config file must not be writable by the agent's OS user.
-  - Container or OS user separation remains the real boundary; signing makes a direct database edit detectable, not impossible.
+- **v0.1 limits, stated plainly:**
+  - The real boundary is OS user or container separation. An agent that runs as the approver's OS user, or can write the database or the config, can approve its own requests.
+  - Run the agent as a different OS user (or in a container) from the approvers, and keep the config and database out of its write access.
+
+**Why the amendment.** The original decision added Ed25519-signed decisions so that a direct database edit would be detectable. In practice it made setup much heavier (key pairs, key files, public keys in config, a crypto dependency) while the original ADR already stated that OS separation remains the real boundary. For a single-team v0.1 the cost outweighed the benefit. Signing can return with the API (v0.3) if multi-user deployments need it.
 
 **Tests.**
-- The agent principal tries to approve through the CLI without a private key: rejected.
-- A decision signed by a key not in `approvers`: rejected.
-- A valid signature replayed on another approval, or after the arguments changed: rejected.
-- A direct database update that marks an approval approved without a valid signature: detected by the gateway and not applied.
+- The agent principal tries to approve: rejected.
+- A principal not in `approvers` tries to approve: rejected.
+- An approval is decided once; a second decision (CLI and API racing) is rejected.
+- Arguments changed after the approval was requested: refused, before applying and before executing.
 - Through the API without a session (v0.3): rejected.

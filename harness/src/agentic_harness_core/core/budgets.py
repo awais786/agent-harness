@@ -17,8 +17,6 @@ The deadline is cooperative: the harness can't stop an agent that is thinking, o
 uses tools that bypass the gateway. It refuses the first governed call after the deadline
 and ends the run, so every later call is refused too. Likewise the limits count governed
 actions only: the harness never sees non-gateway tool calls or the model's tokens.
-
-`max_retries` is stored on `Budget` and counted once retries exist (H-16).
 """
 
 from dataclasses import dataclass
@@ -71,17 +69,6 @@ def charge_execution(tx: Transaction, run: Run) -> Breach | None:
     if budget.max_executions is not None and budget.executions >= budget.max_executions:
         return Breach("max_executions", budget.max_executions, budget.executions)
     _save(tx, budget, executions=budget.executions + 1)
-    return None
-
-
-def charge_retry(tx: Transaction, run: Run) -> Breach | None:
-    """Check the retry limit; count the retry if it is within budget (H-16)."""
-    budget = tx.budgets.get(run_id=run.id)
-    if budget is None:
-        return None
-    if budget.max_retries is not None and budget.retries >= budget.max_retries:
-        return Breach("max_retries", budget.max_retries, budget.retries)
-    _save(tx, budget, retries=budget.retries + 1)
     return None
 
 

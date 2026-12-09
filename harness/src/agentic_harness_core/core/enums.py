@@ -93,7 +93,6 @@ class CommandType(StrEnum):
     APPROVE = "approve"
     REJECT = "reject"
     CANCEL = "cancel"
-    RECONCILE = "reconcile"
 
 
 class CommandStatus(StrEnum):

@@ -29,7 +29,7 @@ def run_example(name: str, tmp_path: Path) -> str:
 
 def test_bank_agent_demo(tmp_path: Path) -> None:
     out = run_example("bank_agent_demo.py", tmp_path)
-    for status in ("SUCCEEDED", "APPROVAL_REQUIRED", "DENIED", "FAILED", "OUTCOME_UNKNOWN"):
+    for status in ("SUCCEEDED", "EXPIRED", "DENIED", "FAILED", "OUTCOME_UNKNOWN"):
         assert status in out
     assert "balance 93,000" in out  # only the 5,000 transfer and the uncertain 2,000 wire
     assert "API key appears in the event log: False" in out
@@ -85,7 +85,7 @@ def test_openai_agent_loop_with_fake_model(tmp_path: Path) -> None:
     assert states == {
         "get_balance1": ActionState.SUCCEEDED,
         "transfer_money1": ActionState.SUCCEEDED,
-        "transfer_money2": ActionState.WAITING_APPROVAL,
+        "transfer_money2": ActionState.EXPIRED,  # no approver registered in the demo
         "close_account1": ActionState.DENIED,
         "wire_abroad1": ActionState.OUTCOME_UNKNOWN,
     }

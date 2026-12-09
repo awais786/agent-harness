@@ -226,6 +226,11 @@ class ApprovalManager:
         """Register a human approver by their public key (from `public_key_text`)."""
         self._approvers[principal_id] = load_public_key(public_key)
 
+    @property
+    def has_approvers(self) -> bool:
+        """False if nobody could ever decide: the gateway then expires requests at once."""
+        return bool(self._approvers)
+
     # --- reading -------------------------------------------------------------------------
 
     def get(self, approval_id: str) -> Approval | None:
@@ -297,6 +302,9 @@ class ApprovalManager:
     ) -> str | None:
         if approval.status is not ApprovalStatus.PENDING:
             return f"approval is already {approval.status}"
+        execution = tx.action_executions.get(id=approval.action_execution_id)
+        if execution is None or execution.state is not ActionState.WAITING_APPROVAL:
+            return "the request is no longer waiting"
         if utc_now() >= approval.expires_at:
             self._expire(tx, approval, run)
             return "approval expired"
@@ -394,7 +402,9 @@ class ApprovalManager:
             assert run is not None  # noqa: S101
             return self._expire(tx, approval, run)
 
-    def _expire(self, tx: Transaction, approval: Approval, run: Run) -> bool:
+    def _expire(
+        self, tx: Transaction, approval: Approval, run: Run, message: str = "approval expired"
+    ) -> bool:
         expired = approval.model_copy(update={"status": ApprovalStatus.EXPIRED})
         if not tx.approvals.update(expired, expect={"status": ApprovalStatus.PENDING}):
             return False  # decided by someone else first
@@ -403,9 +413,27 @@ class ApprovalManager:
         transition_action(
             tx, execution, ActionState.EXPIRED, run=run, actor=HARNESS_ACTOR,
             failure_category=FailureCategory.APPROVAL_EXPIRED,
-            failure_message="approval expired", payload={"approval_id": approval.id},
+            failure_message=message, payload={"approval_id": approval.id},
         )  # fmt: skip
         return True
+
+    def expire_now(self, tx: Transaction, approval: Approval, run: Run, message: str) -> None:
+        """Expire a pending approval at once, in the gateway's transaction."""
+        self._expire(tx, approval, run, message)
+
+    def withdraw(self, tx: Transaction, approval: Approval, run: Run) -> None:
+        """The waiting call was cancelled: the request can no longer be decided. A pending
+        approval becomes EXPIRED (off every pending list) and its action CANCELLED."""
+        withdrawn = approval.model_copy(update={"status": ApprovalStatus.EXPIRED})
+        if approval.status is ApprovalStatus.PENDING:
+            tx.approvals.update(withdrawn, expect={"status": ApprovalStatus.PENDING})
+        execution = tx.action_executions.get(id=approval.action_execution_id)
+        assert execution is not None  # noqa: S101
+        if execution.state in (ActionState.WAITING_APPROVAL, ActionState.AUTHORIZED):
+            transition_action(
+                tx, execution, ActionState.CANCELLED, run=run, actor=HARNESS_ACTOR,
+                payload={"approval_id": approval.id, "reason": "the waiting call was cancelled"},
+            )  # fmt: skip
 
     # --- verification --------------------------------------------------------------------
 

@@ -33,7 +33,13 @@ from agentic_harness_core.core.enums import (
 )
 from agentic_harness_core.core.errors import HarnessError
 from agentic_harness_core.core.gateway import GatewayStatus
-from agentic_harness_core.core.models import Approval, ArgumentLimit, Policy, utc_now
+from agentic_harness_core.core.models import (
+    ActionExecution,
+    Approval,
+    ArgumentLimit,
+    Policy,
+    utc_now,
+)
 
 ALICE = new_private_key()
 BOB = new_private_key()
@@ -42,6 +48,7 @@ MALLORY = new_private_key()  # never registered
 
 def build(db: Path, *, timeout: float = 300) -> Harness:
     harness = Harness.sqlite(db, approval_timeout_seconds=timeout)
+    harness.gateway.wait_for_approval = False  # these tests decide outside a waiting call
     harness.register_agent(name="payer")
     harness.add_approver("alice", public_key_text(ALICE))
     harness.add_approver("bob", public_key_text(BOB))
@@ -343,6 +350,8 @@ def test_lost_compare_and_set_is_refused(tmp_path: Path, monkeypatch: pytest.Mon
                 {**found.model_dump(), "status": "PENDING", "decided_by": None,
                  "decided_at": None, "signature": None}
             )  # fmt: skip
+        if isinstance(found, ActionExecution):
+            return found.model_copy(update={"state": ActionState.WAITING_APPROVAL})
         return found
 
     monkeypatch.setattr(sqlite_store._Repository, "get", stale_get)

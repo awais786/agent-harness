@@ -107,6 +107,8 @@ ICON = {
     "denied": "⛔",
     "failed": "❌",
     "approval_required": "✋",
+    "rejected": "🚫",
+    "expired": "⌛",
     "outcome_unknown": "❓",
 }
 

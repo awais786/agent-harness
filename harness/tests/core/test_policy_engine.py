@@ -262,7 +262,7 @@ def test_every_decision_is_recorded_with_reason_and_version(harness: Harness) ->
     harness.add_policy(Policy(name="transfers", version=3, action="transfer_money",
                               limits=(ArgumentLimit(argument="amount", max=10),)))  # fmt: skip
     assert call(harness, amount=5).status == "succeeded"
-    assert call(harness, amount=50).status == "approval_required"
+    assert call(harness, amount=50).status == "expired"  # no approvers registered
     with harness.store.read() as tx:
         decisions = tx.policy_decisions.find()
     assert [(d.outcome, d.policy_name, d.policy_version) for d in decisions] == [

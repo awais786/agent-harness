@@ -174,7 +174,7 @@ def test_secrets_never_leave_the_sensitive_store(tmp_path: Path) -> None:
 
     # What the agent gets back.
     assert ok.result == {"echo": "key=***", "pin": REDACTED, "amount": 5}  # type: ignore[attr-defined]
-    assert waiting.error.message == "key *** needs a look"  # type: ignore[attr-defined]
+    assert waiting.error.message.startswith("key *** needs a look;")  # type: ignore[attr-defined]
     for reply in (ok, waiting):
         assert KEY not in reply.model_dump_json()  # type: ignore[attr-defined]
 

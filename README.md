@@ -322,7 +322,7 @@ approve this as alice? [y/N]: y
 transfer approved by alice
 ```
 
-- The approver is `$AGENT_HARNESS_PRINCIPAL`, your OS user name, or `--as`, and must be in `approvers`.
+- The approver is the OS user running the command. The decision is applied by the waiting agent's process, and counts only if that name is in the agent's `approvers`. The command waits up to `--wait` seconds (default 10) to show the outcome.
 - Refused, and recorded: an approval already decided or expired, someone not in `approvers`, the run's own agent, or arguments changed since the request. Of two people deciding at once, exactly one wins.
 - With no approvers, nobody could ever decide, so requests expire at once.
 - In Python: `harness.approvals.decide(approval_id, "approve", "alice")`.

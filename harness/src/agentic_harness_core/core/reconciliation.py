@@ -33,7 +33,6 @@ from pydantic import TypeAdapter, ValidationError
 
 from agentic_harness_core.core.action_states import transition_action
 from agentic_harness_core.core.actions import ActionRegistry
-from agentic_harness_core.core.commands import Commands
 from agentic_harness_core.core.enums import ActionState, EventType, RunState
 from agentic_harness_core.core.errors import ActionNotFoundError, HarnessError
 from agentic_harness_core.core.events import record_event
@@ -106,13 +105,10 @@ Reconciler = Callable[[ReconcileRequest], Awaitable[Reconciliation]]
 class Reconciliations:
     """Reconcilers by action, and the reconciliation process. One per harness."""
 
-    def __init__(
-        self, store: Store, actions: ActionRegistry, secrets: SecretValues, commands: Commands
-    ) -> None:
+    def __init__(self, store: Store, actions: ActionRegistry, secrets: SecretValues) -> None:
         self._store = store
         self._actions = actions
         self._secrets = secrets
-        self._commands = commands
         self._reconcilers: dict[str, Reconciler] = {}
 
     def register(self, action: str, reconciler: Reconciler) -> None:

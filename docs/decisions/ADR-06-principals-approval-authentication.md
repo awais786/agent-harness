@@ -9,7 +9,7 @@
 - Principal = `{principal_id, kind: human|agent|system, channel: cli|api}`. The run's agent principal can never decide an approval.
 - **CLI (v0.1): named approvers, no signatures.**
   - The project config lists who may approve: `approvers: [alice, bob]`.
-  - `agent-harness approvals approve <id>` decides as `$AGENT_HARNESS_PRINCIPAL`, the OS user name, or `--as`. The name must be in `approvers`.
+  - `agent-harness approvals approve <id>` decides as the OS user running it (no override). It writes a command record (ADR-01); the agent's own process applies it, so the agent's `approvers` list is the only one that counts and two lists can never disagree.
   - A decision is still bound to the exact request: the binding hash (ADR-05) is recomputed from the stored records when the approval is applied and again before execution, so changed arguments are refused.
   - Decisions are single-use (compare-and-set), audited as command records (ADR-01), and expire.
 - **API (v0.3):** authenticated sessions with roles viewer, approver and operator.

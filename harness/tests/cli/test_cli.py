@@ -1,10 +1,14 @@
 """The `agent-harness` CLI (H-19, spec FR-13, ADR-06).
 
-Every command has a test. Approvers are listed by name in the config; the CLI applies their
-decisions through `Commands.decide`, the same compare-and-set path as every other decision.
+Every command has a test. The approver is the OS user running the CLI. The CLI writes the
+decision as a command record; the agent's process applies it through `Commands.decide`, the
+same checks and compare-and-set as every other decision, against its own approver list.
 """
 
 import asyncio
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -25,7 +29,7 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     folder = tmp_path / "project"
     folder.mkdir()
     monkeypatch.delenv("AGENT_HARNESS_CONFIG", raising=False)
-    monkeypatch.setenv("AGENT_HARNESS_PRINCIPAL", "alice")
+    monkeypatch.setattr("getpass.getuser", lambda: "alice")
     monkeypatch.chdir(folder)
     return folder
 
@@ -60,6 +64,27 @@ def agent(config: Path) -> tuple[Harness, list[int]]:
         )
     )
     return harness, sent
+
+
+@contextmanager
+def agent_process(config: Path) -> Iterator[None]:
+    """The waiting agent's gateway in another thread: applies pending commands."""
+    stop = threading.Event()
+
+    def loop() -> None:
+        harness = Harness.from_config(config)
+        while not stop.is_set():
+            harness.commands.apply_pending()
+            stop.wait(0.01)
+        harness.close()
+
+    thread = threading.Thread(target=loop)
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        thread.join()
 
 
 def request_approval(harness: Harness) -> tuple[str, str]:
@@ -180,10 +205,12 @@ def test_approvals_list_and_inspect(project: Path) -> None:
 
 
 def test_approve_applies_the_decision(project: Path) -> None:
-    harness, _ = agent(configure(project))
+    config = configure(project)
+    harness, _ = agent(config)
     _, approval_id = request_approval(harness)
 
-    code, out = cli("approvals", "approve", approval_id[:8], "--yes")
+    with agent_process(config):
+        code, out = cli("approvals", "approve", approval_id[:8], "--yes")
     assert code == 0, out
     assert "approved by alice" in out
     approval = harness.approvals.get(approval_id)
@@ -199,9 +226,11 @@ def test_approve_applies_the_decision(project: Path) -> None:
 
 
 def test_reject(project: Path) -> None:
-    harness, _ = agent(configure(project))
+    config = configure(project)
+    harness, _ = agent(config)
     _, approval_id = request_approval(harness)
-    code, out = cli("approvals", "reject", approval_id, "--yes")
+    with agent_process(config):
+        code, out = cli("approvals", "reject", approval_id, "--yes")
     assert code == 0 and "rejected by alice" in out
     approval = harness.approvals.get(approval_id)
     assert approval is not None and approval.status is ApprovalStatus.REJECTED
@@ -218,17 +247,38 @@ def test_approve_asks_for_confirmation(project: Path) -> None:
     assert "transfer" in result.output and "s3cret" in result.output
     pending = harness.approvals.get(approval_id)
     assert pending is not None and pending.status is ApprovalStatus.PENDING
-    result = runner.invoke(app, ["approvals", "approve", approval_id], input="y\n")
+    with agent_process(project / "harness.yaml"):
+        result = runner.invoke(app, ["approvals", "approve", approval_id], input="y\n")
     assert result.exit_code == 0 and "approved by alice" in result.output
     harness.close()
 
 
-def test_someone_who_is_not_an_approver_is_refused(project: Path) -> None:
+def test_someone_who_is_not_an_approver_is_refused_by_the_agent(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = configure(project)
+    harness, sent = agent(config)
+    _, approval_id = request_approval(harness)
+    monkeypatch.setattr("getpass.getuser", lambda: "mallory")
+    with agent_process(config):
+        code, out = cli("approvals", "approve", approval_id, "--yes")
+    assert code == 1 and "mallory is not a registered approver" in out
+    pending = harness.approvals.get(approval_id)
+    assert pending is not None and pending.status is ApprovalStatus.PENDING
+    assert sent == []
+    harness.close()
+
+
+def test_without_a_running_agent_the_decision_is_sent_and_waits(project: Path) -> None:
     harness, _ = agent(configure(project))
     _, approval_id = request_approval(harness)
-    code, out = cli("approvals", "approve", approval_id, "--as", "mallory", "--yes")
-    assert code == 1 and "mallory is not an approver" in out
-    assert harness.commands.find() == []
+    code, out = cli("approvals", "approve", approval_id, "--yes", "--wait", "0")
+    assert code == 0 and "is the agent running?" in out
+    (command,) = harness.commands.find()
+    assert command.status is CommandStatus.PENDING
+    harness.commands.apply_pending()  # the agent, once it checks
+    approval = harness.approvals.get(approval_id)
+    assert approval is not None and approval.status is ApprovalStatus.APPROVED
     harness.close()
 
 
@@ -290,16 +340,21 @@ def test_harness_errors_are_reported_not_raised(
     harness.close()
 
 
-def test_invalid_principal_names_are_refused(project: Path) -> None:
+def test_invalid_principal_names_are_refused(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     configure(project)
-    code, out = cli("approvals", "approve", "x", "--as", "../../etc/x", "--yes")
+    monkeypatch.setattr("getpass.getuser", lambda: "../../etc/x")
+    code, out = cli("approvals", "approve", "x", "--yes")
     assert code == 1 and "invalid principal name" in out
 
 
 def test_inspect_shows_outcomes_and_deciders(project: Path) -> None:
-    harness, _ = agent(configure(project))
+    config = configure(project)
+    harness, _ = agent(config)
     _, approval_id = request_approval(harness)
-    assert cli("approvals", "approve", approval_id, "--yes")[0] == 0
+    with agent_process(config):
+        assert cli("approvals", "approve", approval_id, "--yes")[0] == 0
     code, out = cli("approvals", "inspect", approval_id)
     assert code == 0 and "decided by   alice" in out
 

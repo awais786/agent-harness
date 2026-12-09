@@ -99,9 +99,9 @@ def test_secrets_are_refused_and_never_echoed(tmp_path: Path) -> None:
 
 def test_approvers_are_names(tmp_path: Path) -> None:
     assert "approvers.0" in error_of(tmp_path, 'project: { name: x }\napprovers: [""]\n')
-    assert "approvers.0" in error_of(
-        tmp_path, "project: { name: x }\napprovers:\n  - { principal_id: a }\n"
-    )
+    assert "approvers.0" in error_of(tmp_path, 'project: { name: x }\napprovers: ["Alice Smith"]\n')
+    old_style = error_of(tmp_path, "project: { name: x }\napprovers:\n  - { principal_id: a }\n")
+    assert "approvers are names now" in old_style
 
 
 def test_duplicate_names_are_refused(tmp_path: Path) -> None:

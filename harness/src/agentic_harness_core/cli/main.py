@@ -10,8 +10,9 @@
 IDs can be shortened to any unique prefix (lists show the first 8 characters).
 
 The CLI never calls into an agent's process (ADR-01): it opens the same database through the
-project config and writes command records. The approver is `$AGENT_HARNESS_PRINCIPAL`, or
-the OS user name, or `--as`, and must be listed in `approvers` in the config (ADR-06).
+project config and writes command records. The approver is the OS user running the command;
+the agent's process applies the decision, and it counts only if that name is in the agent's
+`approvers` (ADR-06). `--wait` is how long to wait for that outcome.
 
 Plain (unredacted) arguments are shown only by `approvals inspect` and the approve/reject
 confirmation, so an approver sees exactly what they approve (ADR-05).
@@ -19,8 +20,8 @@ confirmation, so an approver sees exactly what they approve (ADR-05).
 
 import getpass
 import json
-import os
 import re
+import time
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from datetime import datetime
@@ -30,7 +31,7 @@ from typing import Annotated, NoReturn, Protocol
 import typer
 
 from agentic_harness_core.core.approvals import Decision
-from agentic_harness_core.core.config import ConfigError, load_config
+from agentic_harness_core.core.config import PRINCIPAL_PATTERN, ConfigError, load_config
 from agentic_harness_core.core.enums import (
     ActorKind,
     ApprovalStatus,
@@ -44,7 +45,7 @@ from agentic_harness_core.core.models import Approval, Principal, Run
 
 __all__ = ["app", "main"]
 
-_PRINCIPAL = re.compile(r"^[A-Za-z0-9._@-]{1,128}$")
+_PRINCIPAL = re.compile(PRINCIPAL_PATTERN)
 
 app = typer.Typer(
     name="agent-harness",
@@ -70,9 +71,8 @@ ConfigOption = Annotated[
     Path,
     typer.Option("--config", "-c", envvar="AGENT_HARNESS_CONFIG", help="The project config file."),
 ]
-AsOption = Annotated[
-    str | None,
-    typer.Option("--as", help="Approver principal (default: $AGENT_HARNESS_PRINCIPAL or you)."),
+WaitOption = Annotated[
+    float, typer.Option("--wait", min=0, help="Seconds to wait for the agent to apply it.")
 ]
 YesOption = Annotated[bool, typer.Option("--yes", "-y", help="Don't ask for confirmation.")]
 
@@ -154,8 +154,9 @@ def _table(rows: list[list[str]], header: list[str]) -> None:
         )
 
 
-def _principal(name: str | None) -> str:
-    principal = name or os.environ.get("AGENT_HARNESS_PRINCIPAL") or getpass.getuser()
+def _principal() -> str:
+    """Who is running this command: the OS user (ADR-06)."""
+    principal = getpass.getuser()
     if not _PRINCIPAL.fullmatch(principal):
         _fail(f"invalid principal name {principal!r}")
     return principal
@@ -315,7 +316,7 @@ def runs_inspect(ctx: typer.Context, run_id: str) -> None:
 @runs_app.command("cancel")
 def runs_cancel(ctx: typer.Context, run_id: str) -> None:
     """Cancel a run: its next governed action is refused (ADR-01)."""
-    principal = Principal(kind=ActorKind.HUMAN, id=_principal(None), channel=Channel.CLI)
+    principal = Principal(kind=ActorKind.HUMAN, id=_principal(), channel=Channel.CLI)
     with _open(ctx) as harness:
         run = _one("run", _runs(harness), run_id)
         command = harness.commands.cancel(run.id, principal)
@@ -390,22 +391,25 @@ def approvals_inspect(ctx: typer.Context, approval_id: str) -> None:
 
 
 def _decide(
-    ctx: typer.Context,
-    approval_id: str,
-    decision: Decision,
-    who: str | None,
-    yes: bool,
+    ctx: typer.Context, approval_id: str, decision: Decision, wait: float, yes: bool
 ) -> None:
-    principal = _principal(who)
+    principal = _principal()
     with _open(ctx) as harness:
         approval = _one("approval", _approvals(harness), approval_id)
-        if not harness.approvals.is_approver(principal):
-            _fail(f"{principal} is not an approver in {_config_path(ctx)}")
+        if approval.status is not ApprovalStatus.PENDING:
+            _fail(f"approval is already {approval.status}")
         if not yes:
             _show(harness, approval)
             if not typer.confirm(f"{decision} this as {principal}?"):
                 _fail("nothing was decided")
-        command = harness.commands.decide(approval.id, decision, principal)
+        command = harness.commands.decide(approval.id, decision, principal, apply=False)
+        deadline = time.monotonic() + wait
+        while command.status is CommandStatus.PENDING and time.monotonic() < deadline:
+            time.sleep(0.05)
+            command = harness.commands.get(command.id) or command
+    if command.status is CommandStatus.PENDING:
+        typer.echo("sent: the agent applies it when it next checks (is the agent running?)")
+        return
     if command.status is not CommandStatus.APPLIED:
         _fail(command.rejection_reason or "not applied")
     verb = "approved" if decision == "approve" else "rejected"
@@ -414,21 +418,15 @@ def _decide(
 
 @approvals_app.command("approve")
 def approvals_approve(
-    ctx: typer.Context,
-    approval_id: str,
-    as_: AsOption = None,
-    yes: YesOption = False,
+    ctx: typer.Context, approval_id: str, wait: WaitOption = 10, yes: YesOption = False
 ) -> None:
-    """Approve a request."""
-    _decide(ctx, approval_id, "approve", as_, yes)
+    """Approve a request. The agent's process applies it."""
+    _decide(ctx, approval_id, "approve", wait, yes)
 
 
 @approvals_app.command("reject")
 def approvals_reject(
-    ctx: typer.Context,
-    approval_id: str,
-    as_: AsOption = None,
-    yes: YesOption = False,
+    ctx: typer.Context, approval_id: str, wait: WaitOption = 10, yes: YesOption = False
 ) -> None:
-    """Reject a request."""
-    _decide(ctx, approval_id, "reject", as_, yes)
+    """Reject a request. The agent's process applies it."""
+    _decide(ctx, approval_id, "reject", wait, yes)

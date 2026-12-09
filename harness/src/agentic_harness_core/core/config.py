@@ -32,6 +32,9 @@ __all__ = [
     "load_config",
 ]
 
+PRINCIPAL_PATTERN = r"^[A-Za-z0-9._@-]{1,128}$"
+"""What an approver name may contain: an OS user name, or an email address."""
+
 
 class ConfigError(HarnessError):
     """The config file is missing, malformed or unsafe. The message lists every problem."""
@@ -103,7 +106,14 @@ class HarnessConfig(_Section):
     project: ProjectConfig
     harness: HarnessSection = HarnessSection()
     agents: list[AgentConfig] = []
-    approvers: list[Annotated[str, Field(min_length=1, max_length=128)]] = []
+    approvers: list[Annotated[str, Field(pattern=PRINCIPAL_PATTERN)]] = []
+
+    @field_validator("approvers", mode="before")
+    @classmethod
+    def _names_only(cls, value: object) -> object:
+        if isinstance(value, list) and any(isinstance(item, dict) for item in value):
+            raise ValueError("approvers are names now, e.g. `approvers: [alice]` (no keys)")
+        return value
 
     @model_validator(mode="after")
     def _unique(self) -> "HarnessConfig":

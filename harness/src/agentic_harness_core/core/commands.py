@@ -9,8 +9,10 @@ record to the shared database, and it is applied at most once:
 - cancel: the run becomes CANCELLED. Cooperative: it stops the next governed action (a call
   waiting for an approval stops too), never the agent mid-step. With `apply=False` the
   agent's gateway applies it at its next boundary.
-- approve / reject: applied at once through `ApprovalManager.decide_in`, the same checks and
-  compare-and-set as every other decision.
+- approve / reject: applied through `ApprovalManager.decide_in`, the same checks and
+  compare-and-set as every other decision, by the agent's own process (its gateway applies
+  pending commands while a call waits), so its approver list is the only one that counts.
+  The CLI writes the command with `apply=False` and waits for the outcome.
 
 Audit: writing a command records `run.cancel_requested` (cancel) or `command.received`
 (approve/reject); applying it records `command.applied`, or `command.received` with the
@@ -95,9 +97,11 @@ class Commands:
         principal_id: str,
         *,
         channel: Channel = Channel.CLI,
+        apply: bool = True,
     ) -> Command:
-        """Record and apply an approver's decision. Returns the command as stored: APPLIED,
-        or REJECTED with the reason (unknown approver, already decided, expired...)."""
+        """Record an approver's decision and, with `apply`, apply it here. Returns the
+        command as stored: APPLIED, REJECTED with the reason (unknown approver, already
+        decided, expired...), or PENDING for the agent's gateway to apply."""
         with self._store.transaction() as tx:
             approval = tx.approvals.get(id=approval_id)
             if approval is None:
@@ -118,7 +122,7 @@ class Commands:
                 payload={"command_id": command.id, "type": command.type.value,
                          "approval_id": approval.id},
             )  # fmt: skip
-        return self.apply(command.id)
+        return self.apply(command.id) if apply else command
 
     # --- applying ------------------------------------------------------------------------
 

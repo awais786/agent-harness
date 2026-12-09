@@ -91,7 +91,7 @@ class Harness:
         """Approval requests: list, inspect, decide, expire, verify (H-13)."""
         self.commands = Commands(store, self.approvals)
         """Command records from the CLI or API: cancel, approve, reject (H-18, ADR-01)."""
-        self.reconciliations = Reconciliations(store, self.actions, self.secrets, self.commands)
+        self.reconciliations = Reconciliations(store, self.actions, self.secrets)
         """Reconcilers by action, for unknown outcomes (H-16)."""
         self.verifiers = Verifiers(store, self.actions, self.secrets)
         """Verifiers by action, and verification records (H-17)."""

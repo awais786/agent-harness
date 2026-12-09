@@ -195,7 +195,7 @@ class ActionGateway:
         self._reconciliations = (
             reconciliations
             if reconciliations is not None
-            else Reconciliations(store, registry, self._secrets, self._commands)
+            else Reconciliations(store, registry, self._secrets)
         )
 
     async def call(

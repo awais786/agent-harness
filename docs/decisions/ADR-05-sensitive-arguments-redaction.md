@@ -9,6 +9,6 @@
 - Action schemas mark sensitive fields (`Secret[str]` or field metadata).
 - Plain validated arguments are stored once, in a `sensitive_arguments` table keyed by action execution ID.
 - Events, logs, CLI listings and normal API responses hold only redacted copies.
-- Plain arguments are returned only to principals with the approver role, on the approval inspect endpoint and command.
+- Plain arguments are shown only on the approval inspect view and the approve/reject prompt. In v0.1 (CLI) that means anyone who can open the database; roles come with the Management API (v0.3).
 - The approval binding hash is calculated from the plain canonical arguments, so redaction never weakens the binding.
-- Retention: plain arguments can be purged after a configured period; the hash and redacted copy remain.
+- Retention (not built yet): plain arguments can be purged after a configured period; the hash and redacted copy remain. Reconcilers and verifiers already fall back to the redacted copy.

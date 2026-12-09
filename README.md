@@ -27,6 +27,7 @@ It works with any model or agent runtime: OpenAI, Claude, local models, your own
 - [What the agent gets back](#what-the-agent-gets-back)
 - [Approvals](#approvals)
 - [Budgets](#budgets)
+- [Config file](#config-file)
 - [Connecting an AI model](#connecting-an-ai-model)
 - [Evidence: what is stored](#evidence-what-is-stored)
 - [Safety principles](#safety-principles)
@@ -504,6 +505,35 @@ A refused call comes back as `denied` with category `budget`, and a `budget.exce
 
 **What budgets can't see:** the harness only counts what passes through it. It can't stop a model that is thinking, count its tokens, or see tools the agent calls without the harness. The deadline is enforced at the next governed call.
 
+## Config file
+
+Instead of setting things up in Python, put them in a `harness.yaml`:
+
+```yaml
+project:
+  name: payments-bot
+harness:
+  storage: { path: .harness/data.db }        # relative to this file
+  execution: { max_action_calls: 30, max_duration_seconds: 300 }
+  security: { approval_timeout_seconds: 300 }
+agents:
+  - { name: payments-bot }
+approvers:                                   # public keys only
+  - { principal_id: alice, public_key: "ed25519:<base64 public key>" }
+```
+
+```python
+harness = Harness.from_config("harness.yaml")   # database, agents, approvers, run limits
+```
+
+Only `project.name` is required. The file is checked when the harness starts, and it refuses to start if:
+
+- a key is unknown, even a typo (`aproval_timeout`): a mistyped setting can't silently do nothing;
+- a required control is switched off (`default_action: allow`, `require_policy: false`, `redact_secrets: false`);
+- it holds a secret: an approver's key must be a public `ed25519:` key, and a private key is refused.
+
+Errors name the setting, for example `harness.security.default_action: required control, must be 'deny'`, and never print its value. The `execution` limits become every run's defaults, and `harness.run(...)` can still set its own. Policies and actions stay in Python.
+
 ## Connecting an AI model
 
 The tool-schema connector turns registered actions into tool definitions and routes the model's tool calls through the gateway. It works on plain dicts in each provider's wire format, so no SDK is required.
@@ -608,6 +638,7 @@ agent-harness/
 │   │   │   ├── budgets.py           per-run limits and the run deadline
 │   │   │   ├── approvals.py         argument-bound, signed, single-use approvals
 │   │   │   ├── commands.py          cancel / approve / reject from other processes
+│   │   │   ├── config.py            harness.yaml: loading and validation
 │   │   │   ├── harness.py           Harness, RunContext
 │   │   │   ├── models.py, enums.py  the data model
 │   │   │   ├── runs.py, action_states.py, events.py

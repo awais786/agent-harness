@@ -22,6 +22,12 @@ from typing import Self
 from agentic_harness_core.core.actions import ActionFunction, ActionRegistry
 from agentic_harness_core.core.approvals import ApprovalManager
 from agentic_harness_core.core.commands import Commands
+from agentic_harness_core.core.config import (
+    ExecutionConfig,
+    HarnessConfig,
+    load_config,
+    storage_path,
+)
 from agentic_harness_core.core.enums import ActorKind, EventType, RunState
 from agentic_harness_core.core.errors import (
     AgentDisabledError,
@@ -66,6 +72,10 @@ class Harness:
         """`policy` decides every action call. By default it is a `PolicyEngine` configured
         with `add_policy`; until a policy covers an action, calls to it are denied."""
         self.store = store
+        self.config: HarnessConfig | None = None
+        """The loaded config file, when built with `from_config` (H-06)."""
+        self.run_defaults = ExecutionConfig()
+        """Limits applied to runs that don't set their own (from the config file)."""
         self.actions = ActionRegistry(store)
         self.policy: PolicyEvaluator = policy or PolicyEngine()
         self.secrets = SecretValues()
@@ -94,6 +104,27 @@ class Harness:
         return cls(
             SqliteStore(path), policy=policy, approval_timeout_seconds=approval_timeout_seconds
         )
+
+    @classmethod
+    def from_config(cls, path: str | Path, *, policy: PolicyEvaluator | None = None) -> Self:
+        """A harness built from a validated config file (H-06): its database, approval
+        timeout, default run limits, agents and approvers. Raises `ConfigError`."""
+        config = load_config(path)
+        db = storage_path(config, path)
+        db.parent.mkdir(parents=True, exist_ok=True)
+        harness = cls.sqlite(
+            db,
+            policy=policy,
+            approval_timeout_seconds=config.harness.security.approval_timeout_seconds,
+        )
+        harness.config = config
+        harness.run_defaults = config.harness.execution
+        for agent in config.agents:
+            harness.register_agent(name=agent.name, description=agent.description,
+                                   runtime=agent.runtime, enabled=agent.enabled)  # fmt: skip
+        for approver in config.approvers:
+            harness.add_approver(approver.principal_id, approver.key_text)
+        return harness
 
     def add_approver(self, principal_id: str, public_key: str) -> None:
         """Register a human approver by their Ed25519 public key (ADR-06). Only registered
@@ -231,7 +262,8 @@ class Harness:
     ) -> Run:
         """Create a run in CREATED for the named agent, recording `run.created`.
 
-        The limits (H-11) are enforced at the gateway; None means unlimited. Consumption is
+        The limits (H-11) are enforced at the gateway; None means the config file's default
+        (`run_defaults`), and unlimited if it sets none. Consumption is
         counted either way, in the run's `Budget`."""
         with self.store.transaction() as tx:
             found = tx.agents.find(where={"name": agent})
@@ -241,12 +273,14 @@ class Harness:
                 raise AgentDisabledError(agent)
             run = Run(agent_id=found[0].id)
             tx.runs.insert(run)
+            defaults = self.run_defaults
             tx.budgets.insert(
                 Budget(
                     run_id=run.id,
-                    max_action_calls=max_action_calls,
-                    max_executions=max_executions,
-                    max_duration_seconds=max_duration_seconds,
+                    max_action_calls=_or(max_action_calls, defaults.max_action_calls),
+                    max_executions=_or(max_executions, defaults.max_executions),
+                    max_duration_seconds=_or(max_duration_seconds, defaults.max_duration_seconds),
+                    max_retries=defaults.max_retries,
                 )
             )
             record_event(tx, type=EventType.RUN_CREATED, run=run, actor=HARNESS_ACTOR)
@@ -361,3 +395,7 @@ class RunContext:
             stored = tx.runs.get(id=self._run.id)
         self._run = stored or self._run  # runs are never deleted; keep the copy if so
         return self._run.state in TERMINAL_RUN_STATES
+
+
+def _or[T](value: T | None, default: T | None) -> T | None:
+    return default if value is None else value

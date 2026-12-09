@@ -74,6 +74,17 @@ def charge_execution(tx: Transaction, run: Run) -> Breach | None:
     return None
 
 
+def charge_retry(tx: Transaction, run: Run) -> Breach | None:
+    """Check the retry limit; count the retry if it is within budget (H-16)."""
+    budget = tx.budgets.get(run_id=run.id)
+    if budget is None:
+        return None
+    if budget.max_retries is not None and budget.retries >= budget.max_retries:
+        return Breach("max_retries", budget.max_retries, budget.retries)
+    _save(tx, budget, retries=budget.retries + 1)
+    return None
+
+
 def record_breach(
     tx: Transaction,
     run: Run,

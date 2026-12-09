@@ -7,6 +7,7 @@ record to the shared database, and it is applied, at most once, by a process tha
     harness.commands.decide(signed_decision)     # from the CLI, signed by the approver
 
 - cancel: applied at once by whoever writes it; the run becomes CANCELLED.
+- reconcile: applied by the process holding the action's reconciler (H-16).
 - approve / reject: applied by the writer if it knows the approver's key, otherwise by the
   agent's gateway at its next boundary; either way through `ApprovalManager.decide`, the
   same compare-and-set path as every other decision.
@@ -124,6 +125,32 @@ class Commands:
             return self.apply(command.id)
         return command
 
+    def reconcile(self, execution_id: str, principal: Principal) -> Command:
+        """Ask for an unknown outcome to be reconciled (H-16). It stays pending until a
+        process holding the action's reconciler applies it."""
+        with self._store.transaction() as tx:
+            execution = tx.action_executions.get(id=execution_id)
+            if execution is None:
+                raise HarnessError(f"unknown action execution {execution_id!r}")
+            run = tx.runs.get(id=execution.run_id)
+            assert run is not None  # noqa: S101
+            command = Command(type=CommandType.RECONCILE, run_id=run.id, target_id=execution.id,
+                              principal=principal)  # fmt: skip
+            tx.commands.insert(command)
+            record_event(tx, type=EventType.RECONCILIATION_REQUESTED, run=run, actor=principal,
+                         action_execution_id=execution.id,
+                         payload={"command_id": command.id})  # fmt: skip
+        return command
+
+    def finish(self, command_id: str, *, applied: bool, reason: str | None) -> Command:
+        """Record the outcome of a command applied elsewhere (reconcile, H-16)."""
+        with self._store.transaction() as tx:
+            command = tx.commands.get(id=command_id)
+            assert command is not None  # noqa: S101
+            if command.status is not CommandStatus.PENDING:
+                return command
+            return self._finish(tx, command, applied=applied, reason=reason)
+
     # --- applying ------------------------------------------------------------------------
 
     def apply(self, command_id: str, *, authoritative: bool = False) -> Command:
@@ -157,8 +184,7 @@ class Commands:
             if not authoritative and not self._approvals.knows(command.principal.id):
                 return command
             return self._decide(tx, command)
-        return self._finish(tx, command, applied=False,
-                            reason=f"{command.type} commands are not supported yet")  # fmt: skip
+        return command  # reconcile: applied by the process holding the reconciler (H-16)
 
     def _cancel(self, tx: Transaction, command: Command) -> Command:
         run = tx.runs.get(id=command.run_id)

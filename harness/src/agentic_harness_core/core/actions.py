@@ -159,6 +159,7 @@ class ActionRegistry:
         policy: str | None = None,
         enabled: bool = True,
         idempotency: Literal["derived", "required"] = "derived",
+        max_retries: int = 0,
     ) -> RegisteredAction:
         """Register `function` as an action (see module docstring). Returns the registration.
 
@@ -180,6 +181,7 @@ class ActionRegistry:
                 enabled=enabled,
                 policy=policy,
                 idempotency=idempotency,
+                max_retries=max_retries,
             )
         except ValidationError as exc:
             raise ActionRegistrationError(f"action {action_name!r}: {exc}") from None

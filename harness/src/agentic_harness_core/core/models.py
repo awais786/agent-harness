@@ -186,6 +186,8 @@ class ActionDefinition(_Model):
     enabled: bool = True
     policy: Name | None = None
     idempotency: Literal["derived", "required"] = "derived"
+    max_retries: NonNegativeInt = 0
+    """Repeats with the same application key allowed after a *definite* failure (H-16)."""
     """`required`: every call must carry an application-supplied idempotency key (ADR-08)."""
 
     @model_validator(mode="after")

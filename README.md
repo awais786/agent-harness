@@ -30,6 +30,15 @@ uv run python examples/bank_agent_demo.py
 
 A scripted agent tries seven things against a pretend bank: normal transfers, one over the approval limit, a forbidden action, bad input, an unknown action, and a wire that times out after the money left. The output shows what the harness allowed, blocked or flagged, compared with what the agent claims.
 
+### With a real AI model
+
+```bash
+cd harness
+OPENAI_API_KEY=sk-... uv run python examples/openai_bank_agent.py
+```
+
+The model decides which tools to call; every call goes through the harness. Set `OPENAI_MODEL` to choose a model (default `gpt-4o-mini`), or `OPENAI_BASE_URL` for any OpenAI-compatible server such as Ollama.
+
 ## Development
 
 ```bash

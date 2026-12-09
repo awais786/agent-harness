@@ -28,6 +28,7 @@ from pydantic import BaseModel, ConfigDict, JsonValue, TypeAdapter, ValidationEr
 
 from agentic_harness_core.core.action_states import transition_action
 from agentic_harness_core.core.actions import ActionRegistry, RegisteredAction
+from agentic_harness_core.core.budgets import charge_call, charge_execution, record_breach
 from agentic_harness_core.core.enums import (
     ActionState,
     EventType,
@@ -50,6 +51,7 @@ from agentic_harness_core.core.models import (
 )
 from agentic_harness_core.core.policy import PolicyEvaluator, PolicyVerdict
 from agentic_harness_core.core.redaction import SecretValues, scrub_object, scrub_text
+from agentic_harness_core.core.runs import transition_run
 from agentic_harness_core.core.storage import Store, Transaction
 
 __all__ = ["ActionGateway", "GatewayError", "GatewayResult", "GatewayStatus", "idempotency_key"]
@@ -132,6 +134,16 @@ class ActionGateway:
                 return _denied(action, "unknown run")
             if run.state is not RunState.RUNNING:
                 return self._refuse(tx, run, action, f"run is {run.state}", FailureCategory.POLICY)
+
+            breach = charge_call(tx, run)
+            if breach is not None:
+                record_breach(tx, run, breach, actor=HARNESS_ACTOR)
+                if breach.limit == "max_duration_seconds":  # cooperative deadline: end the run
+                    run = transition_run(
+                        tx, run, RunState.TIMED_OUT, actor=HARNESS_ACTOR,
+                        failure_reason=breach.reason,
+                    )  # fmt: skip
+                return self._refuse(tx, run, action, breach.reason, FailureCategory.BUDGET)
 
             try:
                 registered = self._registry.get(action)
@@ -226,6 +238,21 @@ class ActionGateway:
                     error=GatewayError(
                         category=FailureCategory.AUTHORIZATION, message=verdict.reason
                     ),
+                )
+            breach = charge_execution(tx, run)
+            if breach is not None:
+                record_breach(
+                    tx, run, breach, actor=HARNESS_ACTOR, action_execution_id=execution.id
+                )
+                execution = transition_action(
+                    tx, execution, ActionState.DENIED, run=run, actor=HARNESS_ACTOR,
+                    failure_category=FailureCategory.BUDGET, payload={"reason": breach.reason},
+                )  # fmt: skip
+                return GatewayResult(
+                    status=GatewayStatus.DENIED,
+                    action=execution.action_name,
+                    action_execution_id=execution.id,
+                    error=GatewayError(category=FailureCategory.BUDGET, message=breach.reason),
                 )
             execution = transition_action(
                 tx, execution, ActionState.AUTHORIZED, run=run, actor=HARNESS_ACTOR,

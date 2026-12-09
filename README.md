@@ -25,6 +25,7 @@ It works with any model or agent runtime: OpenAI, Claude, local models, your own
 - [Actions](#actions)
 - [Policies](#policies)
 - [What the agent gets back](#what-the-agent-gets-back)
+- [Budgets](#budgets)
 - [Connecting an AI model](#connecting-an-ai-model)
 - [Evidence: what is stored](#evidence-what-is-stored)
 - [Safety principles](#safety-principles)
@@ -424,6 +425,26 @@ async def transfer_money(amount: int, to_account: str) -> dict:
     return {"transfer_id": reply.id}
 ```
 
+## Budgets
+
+Cap what one run may do. Every limit is optional:
+
+```python
+async with harness.run(agent="bot", max_action_calls=20, max_executions=10,
+                       max_duration_seconds=300) as run:
+    ...
+```
+
+| Limit | Counts | When it is reached |
+|---|---|---|
+| `max_action_calls` | Every tool call the agent makes, even denied or invalid ones | That call is refused; the run goes on |
+| `max_executions` | Calls that passed the rules and would really run | That call is refused before it runs |
+| `max_duration_seconds` | Time since the run started | The run becomes `TIMED_OUT`; every later call is refused |
+
+A refused call comes back as `denied` with category `budget`, and a `budget.exceeded` event records which limit was hit. Use-so-far is counted for every run, limited or not, in the `budgets` table.
+
+**What budgets can't see:** the harness only counts what passes through it. It can't stop a model that is thinking, count its tokens, or see tools the agent calls without the harness. The deadline is enforced at the next governed call.
+
 ## Connecting an AI model
 
 The tool-schema connector turns registered actions into tool definitions and routes the model's tool calls through the gateway. It works on plain dicts in each provider's wire format, so no SDK is required.
@@ -454,6 +475,7 @@ Everything is in one SQLite file (WAL mode, safe for several processes):
 | `events` | The append-only log, numbered per run |
 | `sensitive_arguments` | Original argument values, kept apart from everything else |
 | `policies`, `action_definitions` | The rules and actions as they were registered |
+| `budgets` | Each run's limits and what it has used |
 
 Evidence tables are **append-only, enforced by the database**: even raw SQL can't edit or delete an event.
 
@@ -479,8 +501,8 @@ Security-sensitive code (gateway, policy, approvals, idempotency, redaction) is 
 |---|---|
 | Data models, SQLite storage, append-only event log | Human approvals, signed from the command line ([#22](../../issues/22), [#23](../../issues/23), [#28](../../issues/28)) |
 | Agents, runs and their life cycle | Duplicate protection ([#24](../../issues/24)) |
-| Actions from Python functions, input checks, secrets | Reconciling unknown outcomes ([#25](../../issues/25)) |
-| The Action Gateway | Budgets ([#20](../../issues/20)) |
+| Actions from Python functions, input checks, secrets kept out of results and logs | Reconciling unknown outcomes ([#25](../../issues/25)) |
+| The Action Gateway, failure categories, budgets | Outcome verification ([#26](../../issues/26)) |
 | The policy engine, including per-agent rules | MCP server, so Claude Code and other MCP clients can call actions ([#32](../../issues/32)) |
 | OpenAI and Anthropic tool-call connector | CLI, docs, first release ([#28](../../issues/28), [#37](../../issues/37), [#38](../../issues/38)) |
 
@@ -524,6 +546,7 @@ agent-harness/
 │   │   │   ├── actions.py           @harness.action, schemas, validation, Secret
 │   │   │   ├── redaction.py         hiding secret values in results, reasons and logs
 │   │   │   ├── failures.py          failure categories; OutcomeUnknownError, ExternalServiceError
+│   │   │   ├── budgets.py           per-run limits and the run deadline
 │   │   │   ├── harness.py           Harness, RunContext
 │   │   │   ├── models.py, enums.py  the data model
 │   │   │   ├── runs.py, action_states.py, events.py

@@ -345,7 +345,15 @@ async def transfer_money(amount: int, to_account: str, api_key: Secret) -> dict:
 | `enabled` | On/off switch, stored, so it works across processes |
 
 - **Inputs are validated** (Pydantic) before the policy or the function sees them. Error messages name the field and the problem, never the submitted value.
-- **`Secret` fields** are stored separately and appear as `***` in every record and log.
+- **`Secret` fields** are stored separately and appear as `***` in every record. Once the harness has seen a secret value, it is also removed from action results, policy reasons, the agent's claimed result and run failure reasons, even when an action or check echoes it by mistake.
+- **Logs:** the harness doesn't configure logging. Add its filter after you set logging up, and secret values become `***` in messages and tracebacks too:
+
+  ```python
+  logging.basicConfig(level=logging.INFO)
+  harness.redact_logs()          # every root handler; or harness.redact_logs(my_handler)
+  ```
+
+  Only values passed as `Secret` arguments are known to the harness. A key an action reads from its own environment is the action's to keep out of its result.
 - Keep credentials **out of the model entirely** where you can: read them from config inside the function instead of making them arguments.
 
 ## Policies
@@ -498,6 +506,7 @@ agent-harness/
 │   │   │   ├── gateway.py           the 8 steps: start reading here
 │   │   │   ├── policy.py            the policy engine
 │   │   │   ├── actions.py           @harness.action, schemas, validation, Secret
+│   │   │   ├── redaction.py         hiding secret values in results, reasons and logs
 │   │   │   ├── harness.py           Harness, RunContext
 │   │   │   ├── models.py, enums.py  the data model
 │   │   │   ├── runs.py, action_states.py, events.py

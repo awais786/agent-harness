@@ -29,6 +29,7 @@ from agentic_harness_core.core.errors import (
     ActionRegistrationError,
 )
 from agentic_harness_core.core.models import ActionDefinition, JsonObject
+from agentic_harness_core.core.redaction import REDACTED
 from agentic_harness_core.core.storage import Store
 
 __all__ = [
@@ -54,8 +55,7 @@ SECRET: Final = _SecretMarker()
 Secret = Annotated[str, SECRET]
 """A secret string input, e.g. an API key."""
 
-REDACTED: Final = "***"
-"""What a secret value is replaced with in events, logs and normal API responses."""
+# REDACTED (imported above) is what a secret value becomes in events, logs and API responses.
 
 _SUPPORTED_KINDS = (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
 

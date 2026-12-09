@@ -1,7 +1,10 @@
 """A real AI agent (OpenAI tool calling) working a pretend bank through the harness.
 
     cd harness
-    OPENAI_API_KEY=sk-... uv run python examples/openai_bank_agent.py
+    cp .env.example .env        # then put your key in .env (git-ignored)
+    uv run python examples/openai_bank_agent.py
+
+or without a file: OPENAI_API_KEY=sk-... uv run python examples/openai_bank_agent.py
 
 Optional: OPENAI_MODEL (default gpt-4o-mini), OPENAI_BASE_URL for any OpenAI-compatible
 server (e.g. Ollama: http://localhost:11434/v1 with OPENAI_MODEL=qwen2.5:7b).
@@ -167,10 +170,30 @@ def report(harness: Harness, bank: Bank, run_id: str, final: str) -> None:
     print(f"  ({len(history)} append-only events)")
 
 
+def load_env_file(path: Path) -> None:
+    """Load KEY=VALUE lines from `path` into the environment, without overriding variables
+    already set. Minimal on purpose: no dependency, no variable expansion."""
+    if not path.is_file():
+        return
+    for raw_line in path.read_text().splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        value = value.strip().strip("'\"")
+        if value:
+            os.environ.setdefault(key.strip(), value)
+
+
+# harness/.env (git-ignored); HARNESS_ENV_FILE overrides it (tests point it elsewhere).
+ENV_FILE = Path(os.environ.get("HARNESS_ENV_FILE", Path(__file__).parents[1] / ".env"))
+
+
 async def main(db_path: Path) -> int:
+    load_env_file(ENV_FILE)
     api_key = os.environ.get("OPENAI_API_KEY")
     if not api_key:
-        print("Set OPENAI_API_KEY first, e.g.:\n"
+        print(f"No OPENAI_API_KEY. Put it in {ENV_FILE} (copy .env.example), or run:\n"
               "  OPENAI_API_KEY=sk-... uv run python examples/openai_bank_agent.py")  # fmt: skip
         return 2
     model = os.environ.get("OPENAI_MODEL", "gpt-4o-mini")

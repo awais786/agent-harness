@@ -9,6 +9,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from agent_harness.core.enums import ActionState
 
 EXAMPLES = Path(__file__).parents[1] / "examples"
@@ -96,9 +98,27 @@ def test_openai_agent_loop_with_fake_model(tmp_path: Path) -> None:
 
 def test_openai_agent_without_key_explains_what_to_do(tmp_path: Path) -> None:
     env = {k: v for k, v in os.environ.items() if k != "OPENAI_API_KEY"}
+    env["HARNESS_ENV_FILE"] = str(tmp_path / "missing")  # never read the developer's real file
     out = subprocess.run(  # noqa: S603 - fixed interpreter and script
         [sys.executable, str(EXAMPLES / "openai_bank_agent.py"), str(tmp_path / "x.db")],
         capture_output=True, text=True, env=env, timeout=60,
     )  # fmt: skip
     assert out.returncode == 2
     assert "OPENAI_API_KEY" in out.stdout
+
+
+def test_key_file_loader(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    demo = load_example("openai_bank_agent.py")
+    key_file = tmp_path / "local-settings"
+    key_file.write_text(
+        "# comment\n\nOPENAI_API_KEY='sk-from-file'\nOPENAI_MODEL=\nNOT A PAIR\n"
+        "OPENAI_BASE_URL=http://already-set\n"
+    )
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_MODEL", raising=False)
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://from-shell")
+    demo.load_env_file(key_file)
+    assert os.environ["OPENAI_API_KEY"] == "sk-from-file"  # quotes stripped
+    assert "OPENAI_MODEL" not in os.environ  # empty values ignored
+    assert os.environ["OPENAI_BASE_URL"] == "http://from-shell"  # the shell wins over the file
+    demo.load_env_file(tmp_path / "does-not-exist")  # a missing file is fine

@@ -16,3 +16,8 @@ build/
 
 # Harness local data
 .harness/
+
+# Secrets: never commit
+.env
+.env.*
+!.env.example

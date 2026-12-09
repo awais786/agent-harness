@@ -34,8 +34,11 @@ A scripted agent tries seven things against a pretend bank: normal transfers, on
 
 ```bash
 cd harness
-OPENAI_API_KEY=sk-... uv run python examples/openai_bank_agent.py
+cp .env.example .env    # then put your key in .env (git-ignored, never committed)
+uv run python examples/openai_bank_agent.py
 ```
+
+Or without a file: `OPENAI_API_KEY=sk-... uv run python examples/openai_bank_agent.py`.
 
 The model decides which tools to call; every call goes through the harness. Set `OPENAI_MODEL` to choose a model (default `gpt-4o-mini`), or `OPENAI_BASE_URL` for any OpenAI-compatible server such as Ollama.
 

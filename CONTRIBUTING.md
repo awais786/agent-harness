@@ -22,7 +22,7 @@ CI runs the same commands on Python 3.12 and 3.13.
 
 ## Rules
 
-- `agent_harness.core` must not import `anthropic`, `openai`, `mcp`, `fastapi` or any agent framework.
+- `agentic_harness_core.core` must not import `anthropic`, `openai`, `mcp`, `fastapi` or any agent framework.
 - Security-sensitive code (gateway, policy, approvals, idempotency, redaction, auth) needs tests written first and a human review.
 - Never log or emit secret values; use redacted fields (ADR-05).
 - mypy runs in strict mode. Keep `# type: ignore` rare and specific.

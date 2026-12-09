@@ -1,5 +1,5 @@
 [project]
-name = "agent-harness"
+name = "agentic-harness-core"
 version = "0.1.0.dev0"
 description = "Execution-control layer for AI agents: policy, approvals, idempotency, reconciliation and verification."
 readme = "README.md"
@@ -77,7 +77,7 @@ markers = [
 ]
 
 [tool.coverage.run]
-source = ["agent_harness"]
+source = ["agentic_harness_core"]
 branch = true
 
 [tool.coverage.report]

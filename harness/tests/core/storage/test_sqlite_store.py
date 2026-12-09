@@ -9,15 +9,15 @@ from pathlib import Path
 
 import pytest
 
-from agent_harness.core.enums import ApprovalStatus, CommandStatus, EventType, RunState
-from agent_harness.core.models import Agent, ExecutionEvent, Run
-from agent_harness.core.storage import (
+from agentic_harness_core.core.enums import ApprovalStatus, CommandStatus, EventType, RunState
+from agentic_harness_core.core.models import Agent, ExecutionEvent, Run
+from agentic_harness_core.core.storage import (
     IntegrityError,
     SchemaVersionError,
     StorageError,
 )
-from agent_harness.core.storage.migrations import Migration, load_migrations
-from agent_harness.core.storage.sqlite import SqliteStore, _enable_wal, _statements
+from agentic_harness_core.core.storage.migrations import Migration, load_migrations
+from agentic_harness_core.core.storage.sqlite import SqliteStore, _enable_wal, _statements
 
 from .factories import HUMAN, SYSTEM, build_graph, insert_graph
 
@@ -326,7 +326,7 @@ def test_data_survives_process_restart(db_path: Path) -> None:
     store.close()
 
     code = (
-        "import sys; from agent_harness.core.storage.sqlite import SqliteStore; "
+        "import sys; from agentic_harness_core.core.storage.sqlite import SqliteStore; "
         "s = SqliteStore(sys.argv[1]); "
         "tx_ctx = s.read(); tx = tx_ctx.__enter__(); "
         "print(tx.runs.get(id=sys.argv[2]).model_dump_json()); tx_ctx.__exit__(None, None, None)"

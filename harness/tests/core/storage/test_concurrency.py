@@ -10,9 +10,9 @@ import os
 import time
 from pathlib import Path
 
-from agent_harness.core.enums import CommandType, EventType, RunState
-from agent_harness.core.models import Agent, Command, ExecutionEvent, Run
-from agent_harness.core.storage.sqlite import SqliteStore
+from agentic_harness_core.core.enums import CommandType, EventType, RunState
+from agentic_harness_core.core.models import Agent, Command, ExecutionEvent, Run
+from agentic_harness_core.core.storage.sqlite import SqliteStore
 
 from .factories import HUMAN, SYSTEM
 

@@ -8,17 +8,17 @@ from pathlib import Path
 
 import pytest
 
-from agent_harness import Harness
-from agent_harness.core.enums import EventType, RunState
-from agent_harness.core.errors import (
+from agentic_harness_core import Harness
+from agentic_harness_core.core.enums import EventType, RunState
+from agentic_harness_core.core.errors import (
     AgentDisabledError,
     AgentNotFoundError,
     InvalidTransitionError,
     StaleStateError,
 )
-from agent_harness.core.events import record_event
-from agent_harness.core.runs import RUN_TRANSITIONS, TERMINAL_RUN_STATES, transition_run
-from agent_harness.core.storage.sqlite import SqliteStore
+from agentic_harness_core.core.events import record_event
+from agentic_harness_core.core.runs import RUN_TRANSITIONS, TERMINAL_RUN_STATES, transition_run
+from agentic_harness_core.core.storage.sqlite import SqliteStore
 
 from .storage.factories import SYSTEM
 

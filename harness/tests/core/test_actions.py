@@ -7,9 +7,9 @@ from typing import Annotated, Any
 import pytest
 from pydantic import Field
 
-from agent_harness import Harness
-from agent_harness.core.actions import REDACTED, SECRET, Secret
-from agent_harness.core.errors import (
+from agentic_harness_core import Harness
+from agentic_harness_core.core.actions import REDACTED, SECRET, Secret
+from agentic_harness_core.core.errors import (
     ActionInputError,
     ActionNotFoundError,
     ActionRegistrationError,

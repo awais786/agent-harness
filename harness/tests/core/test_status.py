@@ -2,8 +2,8 @@
 
 import pytest
 
-from agent_harness.core.enums import ActionState, DisplayStatus, VerificationStatus
-from agent_harness.core.status import display_status
+from agentic_harness_core.core.enums import ActionState, DisplayStatus, VerificationStatus
+from agentic_harness_core.core.status import display_status
 
 S = ActionState
 V = VerificationStatus

@@ -3,7 +3,7 @@
 The Management API returns this value; the dashboard never derives it from raw states.
 """
 
-from agent_harness.core.enums import ActionState, DisplayStatus, VerificationStatus
+from agentic_harness_core.core.enums import ActionState, DisplayStatus, VerificationStatus
 
 _BY_STATE: dict[ActionState, DisplayStatus] = {
     ActionState.DENIED: DisplayStatus.BLOCKED,

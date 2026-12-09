@@ -7,11 +7,11 @@ in the table is not allowed. `transition_run` is the only way core code changes 
 from collections.abc import Mapping
 from types import MappingProxyType
 
-from agent_harness.core.enums import EventType, RunState
-from agent_harness.core.errors import InvalidTransitionError, StaleStateError
-from agent_harness.core.events import record_event
-from agent_harness.core.models import JsonObject, Principal, Run, utc_now
-from agent_harness.core.storage import Transaction
+from agentic_harness_core.core.enums import EventType, RunState
+from agentic_harness_core.core.errors import InvalidTransitionError, StaleStateError
+from agentic_harness_core.core.events import record_event
+from agentic_harness_core.core.models import JsonObject, Principal, Run, utc_now
+from agentic_harness_core.core.storage import Transaction
 
 __all__ = ["RUN_TRANSITIONS", "TERMINAL_RUN_STATES", "transition_run"]
 

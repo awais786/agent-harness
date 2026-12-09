@@ -1,4 +1,4 @@
-"""agent_harness.core must not depend on LLM, agent-framework or web packages (spec 6.1, H-02)."""
+"""The core package must not depend on LLM, agent-framework or web packages (spec 6.1, H-02)."""
 
 import ast
 import subprocess
@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-import agent_harness.core
+import agentic_harness_core.core
 
 FORBIDDEN = frozenset(
     {
@@ -26,7 +26,7 @@ FORBIDDEN = frozenset(
     }
 )
 
-CORE_DIR = Path(agent_harness.core.__file__).parent
+CORE_DIR = Path(agentic_harness_core.core.__file__).parent
 
 
 def forbidden_imports(source: str) -> set[str]:
@@ -74,7 +74,7 @@ def test_checker_detects_forbidden_imports(source: str) -> None:
 def test_importing_core_loads_no_forbidden_modules() -> None:
     """Runtime check in a fresh interpreter, catching indirect imports too."""
     code = (
-        "import sys, agent_harness.core, agent_harness.core.models; "
+        "import sys, agentic_harness_core.core, agentic_harness_core.core.models; "
         f"bad = sorted(m for m in sys.modules if m.split('.')[0] in {sorted(FORBIDDEN)!r}); "
         "print(','.join(bad))"
     )

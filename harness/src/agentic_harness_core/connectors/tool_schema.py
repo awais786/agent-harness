@@ -18,9 +18,9 @@ import json
 from collections.abc import Mapping
 from typing import Any
 
-from agent_harness.core.enums import FailureCategory
-from agent_harness.core.gateway import GatewayError, GatewayResult, GatewayStatus
-from agent_harness.core.harness import Harness, RunContext
+from agentic_harness_core.core.enums import FailureCategory
+from agentic_harness_core.core.gateway import GatewayError, GatewayResult, GatewayStatus
+from agentic_harness_core.core.harness import Harness, RunContext
 
 __all__ = ["anthropic_tools", "dispatch_anthropic", "dispatch_openai", "openai_tools"]
 

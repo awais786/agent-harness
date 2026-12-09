@@ -32,7 +32,7 @@ from pydantic import (
     model_validator,
 )
 
-from agent_harness.core.enums import (
+from agentic_harness_core.core.enums import (
     ActionState,
     ActorKind,
     ApprovalStatus,

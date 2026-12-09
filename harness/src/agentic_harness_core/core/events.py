@@ -14,9 +14,9 @@ lock from their first statement (BEGIN IMMEDIATE), so concurrent processes can't
 same number; the UNIQUE(run_id, seq) constraint backs this up.
 """
 
-from agent_harness.core.enums import EventType
-from agent_harness.core.models import ExecutionEvent, JsonObject, Principal, Run
-from agent_harness.core.storage import Transaction
+from agentic_harness_core.core.enums import EventType
+from agentic_harness_core.core.models import ExecutionEvent, JsonObject, Principal, Run
+from agentic_harness_core.core.storage import Transaction
 
 __all__ = ["record_event"]
 

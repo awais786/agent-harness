@@ -24,8 +24,8 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
-from agent_harness.core.enums import EventType
-from agent_harness.core.models import (
+from agentic_harness_core.core.enums import EventType
+from agentic_harness_core.core.models import (
     ActionDefinition,
     ActionExecution,
     Agent,
@@ -40,8 +40,12 @@ from agent_harness.core.models import (
     Verification,
     utc_now,
 )
-from agent_harness.core.storage.errors import IntegrityError, SchemaVersionError, StorageError
-from agent_harness.core.storage.migrations import Migration, load_migrations
+from agentic_harness_core.core.storage.errors import (
+    IntegrityError,
+    SchemaVersionError,
+    StorageError,
+)
+from agentic_harness_core.core.storage.migrations import Migration, load_migrations
 
 __all__ = ["BUSY_TIMEOUT_MS", "SqliteStore", "apply_migrations"]
 
@@ -106,7 +110,7 @@ def apply_migrations(conn: sqlite3.Connection, migrations: Sequence[Migration]) 
             if current > latest:
                 raise SchemaVersionError(
                     f"database schema version {current} is newer than this code supports "
-                    f"({latest}); upgrade agent-harness"
+                    f"({latest}); upgrade agentic-harness-core"
                 )
             if migration.version > current:
                 for statement in _statements(migration.sql):
@@ -175,7 +179,7 @@ class _Transaction:
             raise StorageError(
                 f"state change without an event: {len(self._state_changes)} state change(s) "
                 f"({'; '.join(self._state_changes)}) but {self._events_recorded} event(s) "
-                "recorded in this transaction; use agent_harness.core.events.record_event"
+                "recorded in this transaction; use agentic_harness_core.core.events.record_event"
             )
 
     def execute(self, sql: str, params: Sequence[object] = (), *, write: bool) -> sqlite3.Cursor:
@@ -425,7 +429,7 @@ def _enable_wal(conn: sqlite3.Connection) -> None:
 
 
 class SqliteStore:
-    """SQLite implementation of `agent_harness.core.storage.Store`."""
+    """SQLite implementation of `agentic_harness_core.core.storage.Store`."""
 
     def __init__(
         self,

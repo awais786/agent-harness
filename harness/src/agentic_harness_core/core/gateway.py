@@ -25,18 +25,18 @@ from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict, JsonValue, TypeAdapter, ValidationError
 
-from agent_harness.core.action_states import transition_action
-from agent_harness.core.actions import ActionRegistry, RegisteredAction
-from agent_harness.core.enums import (
+from agentic_harness_core.core.action_states import transition_action
+from agentic_harness_core.core.actions import ActionRegistry, RegisteredAction
+from agentic_harness_core.core.enums import (
     ActionState,
     EventType,
     FailureCategory,
     PolicyOutcome,
     RunState,
 )
-from agent_harness.core.errors import ActionInputError, ActionNotFoundError
-from agent_harness.core.events import record_event
-from agent_harness.core.models import (
+from agentic_harness_core.core.errors import ActionInputError, ActionNotFoundError
+from agentic_harness_core.core.events import record_event
+from agentic_harness_core.core.models import (
     HARNESS_ACTOR,
     ActionExecution,
     Agent,
@@ -46,8 +46,8 @@ from agent_harness.core.models import (
     Run,
     SensitiveArguments,
 )
-from agent_harness.core.policy import PolicyEvaluator, PolicyVerdict
-from agent_harness.core.storage import Store, Transaction
+from agentic_harness_core.core.policy import PolicyEvaluator, PolicyVerdict
+from agentic_harness_core.core.storage import Store, Transaction
 
 __all__ = ["ActionGateway", "GatewayError", "GatewayResult", "GatewayStatus", "idempotency_key"]
 

@@ -9,11 +9,11 @@ it is settled only by reconciliation (FR-09), never by a blind retry.
 from collections.abc import Mapping
 from types import MappingProxyType
 
-from agent_harness.core.enums import ActionState, EventType, FailureCategory
-from agent_harness.core.errors import InvalidTransitionError, StaleStateError
-from agent_harness.core.events import record_event
-from agent_harness.core.models import ActionExecution, JsonObject, Principal, Run, utc_now
-from agent_harness.core.storage import Transaction
+from agentic_harness_core.core.enums import ActionState, EventType, FailureCategory
+from agentic_harness_core.core.errors import InvalidTransitionError, StaleStateError
+from agentic_harness_core.core.events import record_event
+from agentic_harness_core.core.models import ActionExecution, JsonObject, Principal, Run, utc_now
+from agentic_harness_core.core.storage import Transaction
 
 __all__ = ["ACTION_TRANSITIONS", "TERMINAL_ACTION_STATES", "transition_action"]
 

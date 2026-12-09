@@ -137,7 +137,7 @@ Labels: `part:harness`, `type:chore`, `priority:p0`
 Monorepo with harness/ (Python) and dashboard/ (TypeScript, created later).
 
 ### Scope
-- uv project, Python 3.12+, src layout, package agent_harness
+- uv project, Python 3.12+, src layout, package agentic_harness_core
 - ruff, mypy (strict for core), pytest, coverage
 - GitHub Actions CI
 - LICENSE (MIT), README, CONTRIBUTING, SECURITY, CODE_OF_CONDUCT, docs/decisions/
@@ -513,7 +513,7 @@ Run Agent SDK agents with business actions via the harness MCP server and the SD
 ### Scope
 - Session -> run mapping
 - Interruption/termination
-- Optional extra: agent-harness[claude]
+- Optional extra: agentic-harness-core[claude]
 
 ### Acceptance criteria
 - [ ] End-to-end test with a mocked model
@@ -591,7 +591,7 @@ Package and publish.
 - Version compatibility notes
 
 ### Acceptance criteria
-- [ ] `pip install agent-harness` works in a clean env
+- [ ] `pip install agentic-harness-core` works in a clean env
 - [ ] Release notes published
 
 **Depends on:** H-21, H-28
@@ -602,7 +602,7 @@ _FastAPI server extra: read endpoints, live events, contract generation._
 ### [A-01] Server package and app factory
 Labels: `part:harness`, `type:feature`, `area:api`, `priority:p0`
 
-FastAPI server as optional extra agent-harness[server].
+FastAPI server as optional extra agentic-harness-core[server].
 
 ### Scope
 - App factory reading harness config

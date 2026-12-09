@@ -18,20 +18,27 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Self
 
-from agent_harness.core.actions import ActionFunction, ActionRegistry
-from agent_harness.core.enums import ActorKind, EventType, RunState
-from agent_harness.core.errors import (
+from agentic_harness_core.core.actions import ActionFunction, ActionRegistry
+from agentic_harness_core.core.enums import ActorKind, EventType, RunState
+from agentic_harness_core.core.errors import (
     AgentDisabledError,
     AgentNotFoundError,
     HarnessError,
     PolicyConfigurationError,
 )
-from agent_harness.core.events import record_event
-from agent_harness.core.gateway import ActionGateway, GatewayResult
-from agent_harness.core.models import HARNESS_ACTOR, Agent, JsonObject, Policy, Principal, Run
-from agent_harness.core.policy import PolicyCheck, PolicyEngine, PolicyEvaluator
-from agent_harness.core.runs import TERMINAL_RUN_STATES, transition_run
-from agent_harness.core.storage import Store
+from agentic_harness_core.core.events import record_event
+from agentic_harness_core.core.gateway import ActionGateway, GatewayResult
+from agentic_harness_core.core.models import (
+    HARNESS_ACTOR,
+    Agent,
+    JsonObject,
+    Policy,
+    Principal,
+    Run,
+)
+from agentic_harness_core.core.policy import PolicyCheck, PolicyEngine, PolicyEvaluator
+from agentic_harness_core.core.runs import TERMINAL_RUN_STATES, transition_run
+from agentic_harness_core.core.storage import Store
 
 __all__ = ["HARNESS_ACTOR", "Harness", "RunContext"]
 
@@ -50,7 +57,7 @@ class Harness:
     @classmethod
     def sqlite(cls, path: str | Path, *, policy: PolicyEvaluator | None = None) -> Self:
         """A harness backed by the SQLite database at `path` (created if missing)."""
-        from agent_harness.core.storage.sqlite import SqliteStore
+        from agentic_harness_core.core.storage.sqlite import SqliteStore
 
         return cls(SqliteStore(path), policy=policy)
 

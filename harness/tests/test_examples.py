@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from agent_harness.core.enums import ActionState
+from agentic_harness_core.core.enums import ActionState
 
 EXAMPLES = Path(__file__).parents[1] / "examples"
 

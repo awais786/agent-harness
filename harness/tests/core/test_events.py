@@ -8,16 +8,16 @@ from pathlib import Path
 
 import pytest
 
-from agent_harness.core.enums import (
+from agentic_harness_core.core.enums import (
     ActionState,
     CommandType,
     EventType,
     RunState,
 )
-from agent_harness.core.events import record_event
-from agent_harness.core.models import Agent, Command, Run
-from agent_harness.core.storage import StorageError
-from agent_harness.core.storage.sqlite import SqliteStore
+from agentic_harness_core.core.events import record_event
+from agentic_harness_core.core.models import Agent, Command, Run
+from agentic_harness_core.core.storage import StorageError
+from agentic_harness_core.core.storage.sqlite import SqliteStore
 
 from .storage.factories import HUMAN, SYSTEM, build_graph
 

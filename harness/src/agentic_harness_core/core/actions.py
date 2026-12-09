@@ -23,13 +23,13 @@ from typing import Annotated, Any, Final, get_args, get_origin, get_type_hints
 
 from pydantic import BaseModel, ConfigDict, ValidationError, create_model
 
-from agent_harness.core.errors import (
+from agentic_harness_core.core.errors import (
     ActionInputError,
     ActionNotFoundError,
     ActionRegistrationError,
 )
-from agent_harness.core.models import ActionDefinition, JsonObject
-from agent_harness.core.storage import Store
+from agentic_harness_core.core.models import ActionDefinition, JsonObject
+from agentic_harness_core.core.storage import Store
 
 __all__ = [
     "REDACTED",

@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from datetime import timedelta
 
-from agent_harness.core.enums import (
+from agentic_harness_core.core.enums import (
     ActorKind,
     Channel,
     CommandType,
@@ -11,7 +11,7 @@ from agent_harness.core.enums import (
     PolicyOutcome,
     VerificationStatus,
 )
-from agent_harness.core.models import (
+from agentic_harness_core.core.models import (
     ActionDefinition,
     ActionExecution,
     Agent,
@@ -27,7 +27,7 @@ from agent_harness.core.models import (
     Verification,
     utc_now,
 )
-from agent_harness.core.storage import Transaction
+from agentic_harness_core.core.storage import Transaction
 
 HUMAN = Principal(kind=ActorKind.HUMAN, id="alice", channel=Channel.CLI)
 SYSTEM = Principal(kind=ActorKind.SYSTEM, id="gateway")

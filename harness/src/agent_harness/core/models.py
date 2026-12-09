@@ -260,7 +260,9 @@ class Policy(_Model):
     """A deterministic policy (FR-04), evaluated by the policy engine.
 
     It applies to the action named `action`, and to any action registered with
-    `@harness.action(policy=<name>)`. Its checks, in order of strictness:
+    `@harness.action(policy=<name>)`, for every agent unless `applies_to_agents` limits it
+    to some agents (by name): for any other agent it is skipped, which allows per-agent
+    rules. Its checks, in order of strictness:
 
     - `agents`: only these agents (by name) may make the call, otherwise DENY.
     - `allowed_values` / `patterns`: an argument must be one of the values / fully match the
@@ -277,6 +279,7 @@ class Policy(_Model):
     version: PositiveInt = 1
     description: str = ""
     action: Name | None = None
+    applies_to_agents: frozenset[Name] | None = None
     deny: bool = False
     approval_required: bool = False
     agents: frozenset[Name] | None = None

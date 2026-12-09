@@ -349,3 +349,54 @@ def test_description_explains_the_decision() -> None:
     approval = engine_with(Policy(name="a", action="transfer_money", approval_required=True,
                                   description="every transfer needs a human"))  # fmt: skip
     assert verdict(approval).reason == "every transfer needs a human"
+
+
+# --- scoping a policy to some agents (per-agent rules) --------------------------------------
+
+
+PAYROLL, INVOICE, INTERN = (
+    Agent(name="payroll-bot"),
+    Agent(name="invoice-bot"),
+    Agent(name="intern"),
+)
+
+
+def per_agent_engine() -> PolicyEngine:
+    return engine_with(
+        Policy(name="payroll", action="transfer_money",
+               applies_to_agents=frozenset({"payroll-bot"}),
+               limits=(ArgumentLimit(argument="amount", max=100_000),)),
+        Policy(name="invoices", action="transfer_money",
+               applies_to_agents=frozenset({"invoice-bot"}),
+               limits=(ArgumentLimit(argument="amount", max=5_000),)),
+    )  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("agent", "amount", "expected", "policy"),
+    [
+        (PAYROLL, 50_000, ALLOW, "payroll"),  # the invoices policy doesn't block it
+        (PAYROLL, 200_000, APPROVAL, "payroll"),
+        (INVOICE, 4_000, ALLOW, "invoices"),
+        (INVOICE, 50_000, APPROVAL, "invoices"),  # payroll's higher limit doesn't help it
+    ],
+)
+def test_per_agent_limits(agent: Agent, amount: int, expected: PolicyOutcome, policy: str) -> None:
+    v = verdict(per_agent_engine(), agent=agent, amount=amount)
+    assert (v.outcome, v.policy_name) == (expected, policy)
+
+
+def test_agent_outside_every_scope_gets_default_deny() -> None:
+    v = verdict(per_agent_engine(), agent=INTERN)
+    assert (v.outcome, v.policy_name) == (DENY, "default_deny")
+
+
+def test_scoped_and_global_policies_combine() -> None:
+    engine = engine_with(
+        Policy(name="everyone", action="transfer_money", patterns={"to_account": r"PK-\w+"}),
+        Policy(name="interns", action="transfer_money", applies_to_agents=frozenset({"intern"}),
+               approval_required=True),
+    )  # fmt: skip
+    assert verdict(engine, agent=PAYROLL).outcome is ALLOW
+    assert verdict(engine, agent=INTERN).outcome is APPROVAL
+    assert verdict(engine, agent=INTERN, to_account="AE-1").outcome is DENY  # global rule holds

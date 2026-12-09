@@ -7,7 +7,9 @@ The harness uses a `PolicyEngine` by default. With no policy for an action it de
                               limits=(ArgumentLimit(argument="amount", max=10_000),)))
     harness.add_policy(Policy(name="no_closing", action="close_account", deny=True))
 
-Every applicable policy is evaluated and the most restrictive outcome wins
+A policy can be scoped to some agents with `applies_to_agents` (per-agent rules); an agent
+no policy applies to is denied. Every applicable policy is evaluated and the most restrictive
+outcome wins
 (DENY > REQUIRE_APPROVAL > ALLOW); the decision names the policy and version that produced it.
 A Python `check` can be attached to a policy for rules the declarative fields can't express
 (e.g. business hours). It can only make the outcome stricter.
@@ -165,7 +167,8 @@ class PolicyEngine:
         applicable = [
             (policy, check)
             for policy, check in self._policies.values()
-            if policy.action == action.name or policy.name == action.policy
+            if (policy.action == action.name or policy.name == action.policy)
+            and (policy.applies_to_agents is None or agent.name in policy.applies_to_agents)
         ]
         if action.policy is not None and action.policy not in self._policies:
             return PolicyVerdict(

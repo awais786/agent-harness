@@ -7,11 +7,13 @@ Rules (declared, no AI):
 - each run may book at most 3 times (`book()` below makes one run per booking).
 
 The idempotency key comes from the application, never the agent (ADR-08): trip + flight +
-passenger (+ attempt, after a definite failure). It is also sent to the airline as `client_ref`,
-which is how the reconciler finds a booking whose answer was lost.
+passenger. To book again on purpose (after a definite failure, or a rejection), `book(...,
+repeat=2)` asks the harness for repeat 2: key `<key>#2`, the full rules and a new approval. The key
+is also sent to the airline as `client_ref`, which is how the reconciler finds a booking whose
+answer was lost.
 
 Also a small CLI, so the challenge runner can run the agent as a separate process and kill it:
-    python agent.py book WORKDIR TRIP FLIGHT PASSENGER CABIN MAX_PRICE [ATTEMPT]
+    python agent.py book WORKDIR TRIP FLIGHT PASSENGER CABIN MAX_PRICE [REPEAT]
     python agent.py restart WORKDIR
 """
 
@@ -102,9 +104,10 @@ async def airline(method: str, path: str, body: dict[str, Any] | None = None) ->
     return await asyncio.to_thread(http, method, path, body)
 
 
-def booking_key(trip: str, flight: str, passenger: str, attempt: int = 1) -> str:
+def booking_key(trip: str, flight: str, passenger: str, repeat: int = 1) -> str:
+    """The key the harness uses: the application's key, plus `#N` for repeat N."""
     base = f"{trip}:{flight}:{passenger.replace(' ', '_')}"
-    return base if attempt == 1 else f"{base}:attempt-{attempt}"
+    return base if repeat == 1 else f"{base}#{repeat}"
 
 
 def write_config(workdir: Path, *, approval_timeout: float = 30) -> Path:
@@ -180,14 +183,15 @@ async def book(
     passenger: str,
     cabin: str,
     max_price: float,
-    attempt: int = 1,
+    repeat: int = 1,
 ) -> GatewayResult:
-    """One booking in its own run."""
+    """One booking in its own run. `repeat=2`, `3`, ...: the same booking again, on purpose."""
     args = {"flight": flight, "passenger": passenger, "cabin": cabin, "max_price": max_price}
     async with harness.run(agent=AGENT) as run:
         return await run.call(
-            "book_flight", args, idempotency_key=booking_key(trip, flight, passenger, attempt)
-        )
+            "book_flight", args, idempotency_key=booking_key(trip, flight, passenger),
+            repeat=repeat,
+        )  # fmt: skip
 
 
 def main(argv: list[str]) -> int:

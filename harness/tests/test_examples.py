@@ -135,5 +135,8 @@ def test_flight_booking_challenge(tmp_path: Path) -> None:
         timeout=180,
     )
     assert out.returncode == 0, out.stdout + out.stderr
-    assert "13 held, 1 known limit, 0 broken" in out.stdout
-    assert "The airline charged 4,290 in total." in out.stdout  # nothing booked twice
+    assert "14 held, 1 known limit, 0 broken" in out.stdout
+    assert "The airline charged 5,170 in total." in out.stdout  # nothing booked twice
+    # #15: a repeat waits for the manager again, and is marked as a repeat
+    assert "✅ HELD: a repeat is a new booking: it waits for the manager again" in out.stdout
+    assert "manager sees: book_flight (repeat 2)" in out.stdout

@@ -472,9 +472,10 @@ ceilings:                 # no lower layer may set more; an unset value takes th
   max_executions: 10
   approval_timeout_seconds: 600
 approvers: [security-team, alice]   # a lower layer's approvers must come from this list
+deny_actions: ["delete_*", wire_abroad]  # always denied, whatever any policy says
 ```
 
-A layer that sets more than a layer above it stops startup. Every run records a `config_hash` (the merged settings plus each policy's name and version) and the files that were read, so `runs inspect` shows when the config changed between two runs. `config validate` lists the files it read, and warns when the managed file is writable by you: then it is a default, not enforcement. For an organization, push the same managed file to every machine that runs agents (MDM, config management, a read-only mount in containers).
+A layer that sets more than a layer above it stops startup. `deny_actions` from every layer (the project file may list them too) are combined and checked in the gateway before any policy, so no rule or custom evaluator can allow them; the decision is recorded as `managed_deny`. Every run records a `config_hash` (the merged settings plus each policy's name and version) and the files that were read, so `runs inspect` shows when the config changed between two runs. `config validate` lists the files it read, and warns when the managed file is writable by you: then it is a default, not enforcement. For an organization, push the same managed file to every machine that runs agents (MDM, config management, a read-only mount in containers).
 
 ## What is stored
 
@@ -521,9 +522,6 @@ Not built yet. Everything above works today.
 - Reliability suite: the 19 scenarios of spec section 12 under a `reliability` marker, each saving a SQLite fixture ([#30](../../issues/30)).
 - Simulated services: partial fills and duplicate client-ID rejection, alongside the flight example's timeout and status lookup ([#29](../../issues/29)).
 - Evals with real models: run LLM agents (not scripted ones) through challenges like the flight example, and score how often they attempt what the rules forbid and whether the harness held.
-
-**Managed settings** (the rest of [ADR-09](docs/decisions/ADR-09-layered-managed-configuration.md); the layers themselves are built, see "Config layers" above)
-- `deny_actions`: action names (globs) that no project rule can allow, checked in the gateway before any policy ([#97](../../issues/97)).
 
 **Release**
 - v0.1-alpha: changelog and version notes ([#38](../../issues/38)). Not on PyPI until the harness has been used by two real agents; install from GitHub until then.

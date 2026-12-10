@@ -180,7 +180,7 @@ An approval request includes approval ID, run ID, action execution ID, action na
 ### FR-06 Idempotency and duplicate protection
 - Keys are owned by the application or derived by the gateway (run ID + step sequence), **never supplied by the agent** (ADR-08).
 - Write-ahead: `EXECUTING` committed before the external call.
-- Duplicates: return the stored result, reject, or require reconciliation, depending on the existing state. A same-key repeat never runs again; to retry after a definite failure the application uses a new key (ADR-08).
+- Duplicates: return the stored result, reject, or require reconciliation, depending on the existing state. A same-key repeat never runs again; to retry after a definite failure the application uses a new key, or `repeat=N` to do the same call again on purpose (key `<key>#N`, full rules and a new approval, recorded as a repeat; ADR-08, H-36).
 - Pass keys to external services when supported (for example broker client order IDs).
 - Never claim exactly-once execution without external idempotency or status lookup.
 

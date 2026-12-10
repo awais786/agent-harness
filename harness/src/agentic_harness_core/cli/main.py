@@ -332,6 +332,11 @@ def runs_cancel(ctx: typer.Context, run_id: str) -> None:
     typer.echo(f"run {_short(run.id)} cancelled")
 
 
+def _labelled(action: str, repeat: int) -> str:
+    """The action's name, marked when the call is an intentional repeat (H-36)."""
+    return action if repeat == 1 else f"{action} (repeat {repeat})"
+
+
 @actions_app.command("list")
 def actions_list(ctx: typer.Context, run_id: str) -> None:
     """List a run's actions (arguments redacted). STATUS is ADR-04's: verified, executed,
@@ -342,7 +347,8 @@ def actions_list(ctx: typer.Context, run_id: str) -> None:
             executions = tx.action_executions.find(where={"run_id": run.id}, order_by="created_at")
         statuses = {e.id: harness.display_status(e.id).value for e in executions}
     _table(
-        [[_short(e.id), str(e.step_seq), e.action_name, statuses[e.id], _state(e.state),
+        [[_short(e.id), str(e.step_seq), _labelled(e.action_name, e.repeat), statuses[e.id],
+          _state(e.state),
           _json(e.redacted_arguments), e.failure_message or ""] for e in executions],
         ["ID", "STEP", "ACTION", "STATUS", "STATE", "ARGUMENTS", "REASON"],
     )  # fmt: skip
@@ -365,13 +371,16 @@ def approvals_list(
     with _open(ctx) as harness:
         approvals = [a for a in _approvals(harness) if all_ or a.status is ApprovalStatus.PENDING]
         with harness.store.read() as tx:
-            arguments = {
-                a.id: execution.redacted_arguments
+            executions = {
+                a.id: execution
                 for a in approvals
                 if (execution := tx.action_executions.get(id=a.action_execution_id))
             }
+    arguments = {i: e.redacted_arguments for i, e in executions.items()}
+    repeats = {i: e.repeat for i, e in executions.items()}
     _table(
-        [[_short(a.id), a.action_name, _state(a.status), _json(arguments.get(a.id, {})),
+        [[_short(a.id), _labelled(a.action_name, repeats.get(a.id, 1)), _state(a.status),
+          _json(arguments.get(a.id, {})),
           _when(a.expires_at)] for a in approvals],
         ["APPROVAL", "ACTION", "STATUS", "ARGUMENTS", "EXPIRES"],
     )  # fmt: skip
@@ -380,6 +389,10 @@ def approvals_list(
 def _show(harness: Harness, approval: Approval) -> None:
     typer.echo(f"approval     {approval.id}")
     typer.echo(f"action       {approval.action_name}")
+    with harness.store.read() as tx:
+        execution = tx.action_executions.get(id=approval.action_execution_id)
+    if execution is not None and execution.repeat > 1:
+        typer.echo(f"repeat       {execution.repeat} (the same call again, on purpose)")
     typer.echo(f"arguments    {_json(harness.approvals.arguments(approval.id))}")
     typer.echo(f"reason       {approval.context.get('reason', '-')}")
     typer.echo(f"run          {approval.run_id}")

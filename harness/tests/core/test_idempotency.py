@@ -219,7 +219,8 @@ def test_a_duplicate_of_a_call_that_never_ran_is_refused(tmp_path: Path) -> None
     assert again.status is GatewayStatus.DENIED and again.duplicate
     assert again.error is not None
     assert again.error.message == (
-        "an earlier attempt with this key ended EXPIRED; use a new key to try again"
+        "an earlier attempt with this key ended EXPIRED; use a new key, or repeat=2 to do it "
+        "again on purpose"
     )
     assert bank.sent == []
     harness.close()

@@ -123,6 +123,9 @@ class GatewayResult(BaseModel):
     """The call's key (ADR-08): pass it back as `idempotency_key` to repeat the call safely."""
     duplicate: bool = False
     """True if an earlier call with the same key answered this one: nothing ran again."""
+    repeat: int = 1
+    """The call's `repeat` (H-36). To do it again on purpose after a duplicate, call again with
+    `repeat=` this plus one."""
     verification: VerificationStatus | None = None
     """The latest check of the system of record (H-17); None if the action has no verifier."""
 
@@ -213,17 +216,25 @@ class ActionGateway:
         *,
         agent: Principal,
         idempotency_key: str | None = None,
+        repeat: int = 1,
     ) -> GatewayResult:
         """Request `action` with `arguments` on behalf of the agent running `run_id`.
-        `idempotency_key` comes from the application, never the agent (ADR-08)."""
+        `idempotency_key` comes from the application, never the agent (ADR-08). `repeat=N`
+        (N >= 2) does the same call again on purpose, as key `<idempotency_key>#N` (H-36): a new
+        execution, with the full rules and a new approval. Misuse raises `ValueError`."""
+        if isinstance(repeat, bool) or not isinstance(repeat, int) or repeat < 1:
+            raise ValueError(f"repeat must be an int of at least 1, got {repeat!r}")
+        if repeat > 1 and idempotency_key is None:
+            raise ValueError("repeat needs an idempotency_key: without one, every call is new")
+        key = idempotency_key if repeat == 1 else f"{idempotency_key}#{repeat}"
         self._apply_commands(run_id)  # ADR-01: e.g. a cancel from the CLI counts from now
-        result = await self._call(run_id, action, arguments, agent, idempotency_key)
+        result = await self._call(run_id, action, arguments, agent, key, repeat)
         if result.action_execution_id is not None and result.idempotency_key is None:
             with self._store.read() as tx:
                 execution = tx.action_executions.get(id=result.action_execution_id)
             assert execution is not None  # noqa: S101
             result = result.model_copy(update={"idempotency_key": execution.idempotency_key})
-        return result
+        return result.model_copy(update={"repeat": repeat})
 
     async def _call(
         self,
@@ -232,8 +243,9 @@ class ActionGateway:
         arguments: Mapping[str, object],
         agent: Principal,
         key: str | None,
+        repeat: int = 1,
     ) -> GatewayResult:
-        outcome = self._authorize(run_id, action, arguments, agent=agent, key=key)
+        outcome = self._authorize(run_id, action, arguments, agent=agent, key=key, repeat=repeat)
         if isinstance(outcome, GatewayResult):
             return outcome
         if isinstance(outcome, _Waiting):
@@ -259,6 +271,7 @@ class ActionGateway:
         *,
         agent: Principal,
         key: str | None = None,
+        repeat: int = 1,
     ) -> GatewayResult | _Waiting | tuple[Run, ActionExecution, RegisteredAction, BaseModel]:
         with self._store.transaction() as tx:
             run = tx.runs.get(id=run_id)
@@ -331,16 +344,22 @@ class ActionGateway:
                 action_version=definition.version,
                 step_seq=step_seq + 1,
                 idempotency_key=key or idempotency_key(run.id, definition.name, step_seq + 1),
+                repeat=repeat,
                 redacted_arguments=registered.redact(validated),
             )
             tx.action_executions.insert(execution)
+            requested: JsonObject = {
+                "action": definition.name, "arguments": execution.redacted_arguments,
+            }  # fmt: skip
+            if repeat > 1:
+                requested["repeat"] = repeat  # an intentional repeat (H-36)
             record_event(
                 tx,
                 type=EventType.ACTION_REQUESTED,
                 run=run,
                 actor=agent,
                 action_execution_id=execution.id,
-                payload={"action": definition.name, "arguments": execution.redacted_arguments},
+                payload=requested,
             )
             plain = validated.model_dump(mode="json")
             for name in definition.secret_fields:  # known from now on, so it can be scrubbed
@@ -658,7 +677,8 @@ class ActionGateway:
             if state is ActionState.FAILED:
                 status, category = GatewayStatus.FAILED, existing.failure_category
                 outcome = (f"an earlier attempt with this key failed: {existing.failure_message}; "
-                           "use a new key to try again")  # fmt: skip
+                           f"use a new key, or repeat={existing.repeat + 1} to try again on "
+                           "purpose")  # fmt: skip
             elif state in UNKNOWN_STATES:
                 status, category = (
                     GatewayStatus.OUTCOME_UNKNOWN,
@@ -673,7 +693,8 @@ class ActionGateway:
             else:
                 status, category = GatewayStatus.DENIED, FailureCategory.POLICY
                 outcome = (
-                    f"an earlier attempt with this key ended {state}; use a new key to try again"
+                    f"an earlier attempt with this key ended {state}; use a new key, or "
+                    f"repeat={existing.repeat + 1} to do it again on purpose"
                 )
             error = GatewayError(
                 category=category or FailureCategory.ACTION_FAILURE, message=outcome

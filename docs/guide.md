@@ -312,6 +312,18 @@ await run.call("transfer", args, idempotency_key=f"invoice-{invoice.id}")
 
 A repeat with the same key doesn't run again: it gets the stored result, or `failed` / `outcome_unknown` / `denied` from the first attempt. To try again after a definite failure, use a new key. Without a key, every call is new. Inside the action, `current_idempotency_key()` gives the key to pass on (e.g. as a broker's client order ID).
 
+**Doing it again on purpose.** Sometimes the same call really should happen twice: the same flight for a second trip, the same order twice in a day. Don't change your key; pass `repeat`:
+
+```python
+key = f"{trip}:{flight}:{passenger}"
+await run.call("book_flight", args, idempotency_key=key)             # booked
+await run.call("book_flight", args, idempotency_key=key)             # duplicate: not booked again
+await run.call("book_flight", args, idempotency_key=key, repeat=2)   # a second booking, on purpose
+await run.call("book_flight", args, idempotency_key=key, repeat=2)   # duplicate of the second
+```
+
+A repeat uses the key `<key>#2` (also what `current_idempotency_key()` gives the action), so it is a new call: every rule applies and it needs its own approval. The run's history, `approvals list` and `actions list` mark it "repeat 2", and a duplicate's answer says which `repeat` to use next. Only application code sets `repeat`, never the model, and nothing repeats automatically. `repeat` below 1, or above 1 without a key, raises `ValueError`.
+
 **Unknown outcomes.** After a timeout, the action is `outcome_unknown` and the same action is refused in that run until it is settled. A **reconciler** asks the real system:
 
 ```python

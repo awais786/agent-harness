@@ -211,6 +211,9 @@ class ActionExecution(_Model):
     action_version: PositiveInt
     step_seq: PositiveInt
     idempotency_key: Annotated[str, StringConstraints(min_length=1, max_length=256)]
+    repeat: PositiveInt = 1
+    """1, or N for an intentional repeat (`run.call(..., repeat=N)`, H-36): then the key is
+    `<application key>#N`."""
     state: ActionState = ActionState.PENDING
     redacted_arguments: JsonObject = Field(default_factory=dict)
     result: JsonObject | None = None

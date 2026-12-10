@@ -423,3 +423,31 @@ def test_actions_list_shows_an_unknown_outcome(project: Path) -> None:
 def first_run(harness: Harness) -> str:
     with harness.store.read() as tx:
         return tx.runs.find()[0].id
+
+
+def test_a_repeat_is_shown_to_the_approver(project: Path) -> None:
+    """H-36: an intentional repeat says so in approvals list, approvals inspect and actions list."""
+    harness, _ = agent(configure(project))
+    big = {"amount": 500, "to": "ACME"}
+
+    async def main() -> tuple[str, str, str]:
+        async with harness.run(agent="payer") as run:
+            first = await run.call("transfer", big, idempotency_key="inv-9")
+            again = await run.call("transfer", big, idempotency_key="inv-9", repeat=2)
+            assert first.approval_id is not None and again.approval_id is not None
+            return run.id, first.approval_id, again.approval_id
+
+    run_id, first, again = asyncio.run(main())
+    code, out = cli("approvals", "list")
+    assert code == 0
+    (line,) = [row for row in out.splitlines() if row.startswith(again[:8])]
+    assert "transfer (repeat 2)" in line
+    (line,) = [row for row in out.splitlines() if row.startswith(first[:8])]
+    assert "repeat" not in line  # a first call is not marked
+    code, out = cli("approvals", "inspect", again[:8])
+    assert code == 0 and "repeat       2 (the same call again, on purpose)" in out
+    code, out = cli("approvals", "inspect", first[:8])
+    assert code == 0 and "repeat " not in out
+    code, out = cli("actions", "list", run_id)
+    assert code == 0 and "transfer (repeat 2)" in out
+    harness.close()

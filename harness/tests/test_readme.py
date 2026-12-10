@@ -110,6 +110,49 @@ def test_readme_example_rules_are_valid(tmp_path: Path) -> None:
         harness.close()
 
 
+OUTCOMES_MARKER = "<!-- rule outcomes: tested by harness/tests/test_readme.py -->"
+
+
+def test_readme_rule_outcomes_table_matches_the_harness(tmp_path: Path) -> None:
+    """Every row of the flight-booking table is what the harness really decides."""
+    import asyncio
+
+    from agentic_harness_core import Harness
+
+    flight_rule = blocks_after(RULES_MARKER)[0][0][1]
+    text = README.read_text().split(OUTCOMES_MARKER)[1]
+    rows = [
+        [cell.strip() for cell in line.strip().strip("|").split("|")]
+        for line in text.split("\n\n")[0].strip().splitlines()[2:]
+    ]
+    assert len(rows) == 6
+    expected = {"ALLOW": "succeeded", "REQUIRE_APPROVAL": "approval_required", "DENY": "denied"}
+
+    harness = Harness.sqlite(tmp_path / "flights.db")
+    harness.gateway.wait_for_approval = False  # report REQUIRE_APPROVAL instead of waiting
+    exec(flight_rule, {"harness": harness})  # noqa: S102 - code from our own README
+    harness.register_agent(name="travel")
+
+    @harness.action()
+    async def book_flight(
+        flight: str, passenger: str, cabin: str, max_price: float
+    ) -> dict[str, str]:
+        return {"booked": flight}
+
+    async def decide(cabin: str, passenger: str, price: str) -> str:
+        async with harness.run(agent="travel") as run:
+            args = {"flight": "PK301", "passenger": passenger, "cabin": cabin}
+            result = await run.call("book_flight", {**args, "max_price": float(price)})
+            return str(result.status)
+
+    try:
+        for cabin, passenger, price, outcome, _why in rows:
+            decided = asyncio.run(decide(cabin, passenger, price))
+            assert decided == expected[outcome], (cabin, passenger, price)
+    finally:
+        harness.close()
+
+
 APPROVAL_MARKER = "<!-- approval example: tested by harness/tests/test_readme.py -->"
 CLI = "from agentic_harness_core.cli import main; main()"
 

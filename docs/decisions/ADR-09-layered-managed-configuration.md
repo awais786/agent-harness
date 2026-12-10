@@ -1,6 +1,6 @@
 # ADR-09: Layered, managed configuration
 
-**Status:** Proposed
+**Status:** Accepted 2026-12-10 (not built yet)
 **Date:** 2026-12-10
 
 **Threat.**

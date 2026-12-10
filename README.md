@@ -214,20 +214,68 @@ async def transfer_money(amount: int, to_account: str, api_key: Secret) -> dict:
 
 ## Rules (policies)
 
-Plain Python objects: deterministic, no AI, invisible to the model.
+Plain Python objects: deterministic, no AI, invisible to the model. A rule looks only at the
+arguments of one call, before anything runs: before approval is asked, before the action runs.
+The examples run after `harness = Harness.sqlite("data.db")`.
+
+<!-- example rules: tested by harness/tests/test_readme.py -->
+```python
+# Flight booking: up to 600 goes through, above 600 a human approves, above 3000 never.
+from agentic_harness_core.core.enums import PolicyOutcome
+from agentic_harness_core.core.models import ArgumentLimit, Policy
+
+harness.add_policy(Policy(
+    name="booking",          # the rule's label: recorded with every decision it makes
+    action="book_flight",    # the @harness.action it covers
+    allowed_values={"cabin": ("economy", "premium")},
+    patterns={"passenger": r"[A-Z][a-z]+ [A-Z][a-z]+", "flight": r"[A-Z]{2}\d{3,4}"},
+    limits=(
+        ArgumentLimit(argument="max_price", min=1, exceeded=PolicyOutcome.DENY),
+        ArgumentLimit(argument="max_price", max=3000, exceeded=PolicyOutcome.DENY),
+        ArgumentLimit(argument="max_price", max=600),  # above: REQUIRE_APPROVAL (the default)
+    ),
+))
+```
+
+What it decides (tested):
+
+<!-- rule outcomes: tested by harness/tests/test_readme.py -->
+| cabin | passenger | max_price | Outcome | Why |
+|---|---|---|---|---|
+| economy | Ali Khan | 180 | ALLOW | every check passes |
+| premium | Ali Khan | 880 | REQUIRE_APPROVAL | above 600 |
+| economy | Ali Khan | 3500 | DENY | above 3000: DENY beats REQUIRE_APPROVAL |
+| first | Ali Khan | 180 | DENY | cabin is not an allowed value |
+| economy | bob | 180 | DENY | passenger does not match the pattern |
+| economy | Ali Khan | 0 | DENY | below 1 |
+
+How a call is checked (`core/policy.py`):
+
+1. Find the rules for the action: `action="book_flight"`, or a shared rule named by
+   `@harness.action(policy=...)`. **No rule: DENY.**
+2. `agents`, `allowed_values`, then `patterns` (the whole value must match): the first failure is DENY.
+3. The base outcome: `deny`, `approval_required`, or ALLOW.
+4. Each limit: missing or not a number is DENY; out of bounds gives its `exceeded` outcome.
+5. The `check=` function, if there is one.
+6. **The strictest wins** (DENY > REQUIRE_APPROVAL > ALLOW), across every rule for the action.
+
+The verdict (rule name, version, reason) is stored before the action runs, so `runs inspect`
+shows why a call was allowed, asked for or denied.
 
 | Field | What it checks | If it fails |
 |---|---|---|
+| `name`, `version` | The rule's label, recorded with each decision (bump `version` when you change it) | |
 | `action` | Which action the rule covers | |
 | `agents` / `applies_to_agents` | Who may call / who the rule applies to | DENY / skipped |
 | `allowed_values`, `patterns` | An argument must be one of these / match this regex | DENY |
 | `limits` | Numeric bounds (`ArgumentLimit`) | REQUIRE_APPROVAL (or DENY) |
 | `deny`, `approval_required` | The outcome when every check passes (default ALLOW) | |
 
-- **No rule for an action → DENY.** Several rules → the strictest wins.
 - `harness.add_policy(policy, check=fn)` adds a Python check; it can only make the outcome stricter, and if it raises the call is denied.
+- A rule sees one call. Totals across calls ("at most 2,000 per traveller per day") need a
+  `check=` function that reads your own records, or a check inside the action.
 
-Examples (each runs after `harness = Harness.sqlite("data.db")`; they are tested):
+A second example, sharing a rule between actions and adding a `check=` function:
 
 <!-- example rules: tested by harness/tests/test_readme.py -->
 ```python
@@ -254,22 +302,6 @@ harness.add_policy(Policy(name="pull_requests", action="open_pull_request", appr
                           allowed_values={"repo": WRITABLE}))
 harness.add_policy(Policy(name="never_merge", action="merge_pull_request", deny=True,
                           description="merging is for humans"))
-```
-
-<!-- example rules: tested by harness/tests/test_readme.py -->
-```python
-# Deployments: staging is fine, production needs a human, nothing else exists.
-from agentic_harness_core.core.enums import PolicyOutcome
-from agentic_harness_core.core.models import Policy
-
-def production_needs_a_human(run, agent, arguments):
-    if arguments.get("environment") == "production":
-        return PolicyOutcome.REQUIRE_APPROVAL, "production deploys need a human"
-    return None
-
-harness.add_policy(Policy(name="deploys", action="deploy",
-                          allowed_values={"environment": ("staging", "production")}),
-                   check=production_needs_a_human)
 ```
 
 ## What the agent gets back

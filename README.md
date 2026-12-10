@@ -13,8 +13,8 @@ Agent Harness is a Python library that sits between an AI agent and the real sys
 ## How it works
 
 ```
-AI model ──"refund order A-2, 500"──►  Agent Harness  ──►  your function (real system)
-   ▲                                   rules? approval?
+AI model ──"book EK601, 880"──►  Agent Harness  ──►  your function (real airline)
+   ▲                             rules? approval?
    └──── result, or "denied: <reason>" ◄── record everything
 ```
 
@@ -28,7 +28,7 @@ Python 3.12+. Until it is on PyPI, install from GitHub:
 uv add "agentic-harness-core @ git+https://github.com/awais786/agent-harness#subdirectory=harness"
 ```
 
-A support bot with two actions and one rule. The test suite runs this exact code.
+A travel bot with two actions and one rule. The test suite runs this exact code.
 
 <!-- quickstart: tested by harness/tests/test_readme.py -->
 ```python
@@ -37,36 +37,37 @@ import asyncio
 from agentic_harness_core import Harness
 from agentic_harness_core.core.models import ArgumentLimit, Policy
 
-harness = Harness.sqlite("quickstart.db")
-harness.register_agent(name="support-bot")
+harness = Harness.sqlite("flights.db")
+harness.register_agent(name="travel-bot")
 harness.add_policy(Policy(
-    name="refunds", action="refund",
-    description="refunds over 100 need a human",
-    limits=(ArgumentLimit(argument="amount", max=100),),   # above 100: needs approval
+    name="booking", action="book_flight",
+    description="economy only; over 600 needs a human",
+    allowed_values={"cabin": ("economy",)},                  # anything else: denied
+    limits=(ArgumentLimit(argument="price", max=600),),      # above 600: needs approval
 ))
-# No policy for delete_customer, so it is denied (default deny).
+# No policy for cancel_booking, so it is denied (default deny).
 
 @harness.action()
-async def refund(order_id: str, amount: int) -> dict:
-    """Refund a customer's order."""
-    return {"refunded": amount, "order": order_id}
+async def book_flight(flight: str, cabin: str, price: int) -> dict:
+    """Book a seat on a flight."""
+    return {"booked": flight, "price": price}
 
 @harness.action()
-async def delete_customer(customer_id: str) -> dict:
-    """Delete a customer record."""
-    return {"deleted": customer_id}
+async def cancel_booking(booking_id: str) -> dict:
+    """Cancel a booking."""
+    return {"cancelled": booking_id}
 
 async def main() -> None:
-    async with harness.run(agent="support-bot") as run:
+    async with harness.run(agent="travel-bot") as run:
         for action, args in [
-            ("refund", {"order_id": "A-1", "amount": 40}),
-            ("refund", {"order_id": "A-2", "amount": 500}),
-            ("delete_customer", {"customer_id": "C-9"}),
-            ("refund", {"order_id": "A-3", "amount": "lots"}),
+            ("book_flight", {"flight": "PK301", "cabin": "economy", "price": 180}),
+            ("book_flight", {"flight": "EK601", "cabin": "economy", "price": 880}),
+            ("book_flight", {"flight": "QR605", "cabin": "first", "price": 400}),
+            ("cancel_booking", {"booking_id": "B-7"}),
         ]:
             result = await run.call(action, args)
             detail = result.result if result.error is None else result.error.message
-            print(f"{action:<16} {result.status:<18} {detail}")
+            print(f"{action:<15} {result.status:<10} {detail}")
 
 asyncio.run(main())
 ```
@@ -74,13 +75,16 @@ asyncio.run(main())
 Output:
 
 ```
-refund           succeeded          {'refunded': 40, 'order': 'A-1'}
-refund           expired            amount above 100: refunds over 100 need a human; no approvers are registered, so nobody can approve
-delete_customer  denied             no policy for action 'delete_customer': default deny
-refund           failed             invalid arguments for refund: amount: Input should be a valid integer, unable to parse string as an integer
+book_flight     succeeded  {'booked': 'PK301', 'price': 180}
+book_flight     expired    price above 600: economy only; over 600 needs a human; no approvers are registered, so nobody can approve
+book_flight     denied     cabin is not an allowed value
+cancel_booking  denied     no policy for action 'cancel_booking': default deny
 ```
 
-The 500 refund needs a person, and no approver is registered here, so it expires at once. With approvers it waits: see [Approvals](docs/guide.md#approvals).
+- **PK301** is economy and 180, so the rule allows it.
+- **EK601** is over 600, so it needs a person. No approver is registered here, so it expires at once. With approvers it waits: see [Approvals](docs/guide.md#approvals).
+- **QR605** asks for first class, which the rule doesn't allow, so it is denied.
+- **cancel_booking** has no rule at all, so it is denied.
 
 ## What it does
 

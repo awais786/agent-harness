@@ -178,6 +178,10 @@ def test_runs_list_inspect_and_actions(project: Path) -> None:
 
     code, out = cli("runs", "inspect", run_id[:8])  # a unique prefix is enough
     assert code == 0 and "completed" in out and "run.created" in out
+    with harness.store.read() as tx:
+        stored = tx.runs.get(id=run_id)
+    assert stored is not None and stored.config_hash is not None
+    assert f"config       {stored.config_hash[:12]}" in out  # ADR-09
     code, out = cli("actions", "list", run_id)
     assert code == 0 and "transfer" in out and "waiting_approval" in out
     assert "waiting" in out.split("\n")[1].split()  # the ADR-04 display status

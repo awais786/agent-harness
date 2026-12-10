@@ -179,10 +179,9 @@ def test_local_approvers_narrow_the_project_list(files: Files) -> None:
 # --- the overlay files themselves ---------------------------------------------------------------
 
 
-def test_deny_actions_is_refused_until_it_is_enforced(files: Files) -> None:
-    files.write(managed="deny_actions: [wire_abroad]\n")
-    message = files.error()
-    assert "deny_actions" in message and "unknown setting" in message
+def test_deny_actions_is_accepted_now_that_it_is_enforced(files: Files) -> None:
+    files.write(managed="deny_actions: [wire_abroad]\n")  # enforced in the gateway (H-32)
+    assert files.load().config.deny_actions == ["wire_abroad"]
 
 
 @pytest.mark.parametrize(

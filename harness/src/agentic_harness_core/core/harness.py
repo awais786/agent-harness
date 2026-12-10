@@ -146,6 +146,7 @@ class Harness:
         )
         harness.config = config
         harness.config_layers = layered.files
+        harness.gateway.deny_actions = tuple(config.deny_actions)
         harness.config_warnings = layered.warnings
         for warning in layered.warnings:
             _log.warning("%s", warning)

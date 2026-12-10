@@ -21,8 +21,9 @@ Layers (ADR-09), each able only to tighten the ones above:
 3. the project file;
 4. `<name>.local.yaml` next to it (git-ignored), for one developer's tightening.
 
-The managed and local files share one format: `ceilings` (no value may be higher) and
-`approvers` (the most a layer below may allow). `load_layered_config` merges them; a layer that
+The managed and local files share one format: `ceilings` (no value may be higher),
+`approvers` (the most a layer below may allow) and `deny_actions` (added to every other layer's;
+the project file may list them too). `load_layered_config` merges them; a layer that
 would loosen another stops startup. Errors name the setting and the layers, never a value.
 """
 
@@ -122,6 +123,8 @@ class AgentConfig(_Section):
 
 
 ApproverName = Annotated[str, Field(pattern=PRINCIPAL_PATTERN)]
+DenyPattern = Annotated[str, Field(pattern=r"^[A-Za-z0-9_*?\[\]!-]{1,64}$")]
+"""A glob over action names (`delete_*`), matched whole and case-sensitively (ADR-09)."""
 
 
 def _names_only(value: object) -> object:
@@ -141,6 +144,8 @@ class HarnessConfig(_Section):
     harness: HarnessSection = HarnessSection()
     agents: list[AgentConfig] = []
     approvers: list[ApproverName] = []
+    deny_actions: list[DenyPattern] = []
+    """Action names (globs) that are always denied, whatever the policies say (ADR-09)."""
 
     _names = field_validator("approvers", mode="before")(_names_only)
 
@@ -166,6 +171,8 @@ class OverlayConfig(_Section):
     ceilings: Ceilings = Ceilings()
     approvers: list[ApproverName] | None = None
     """The most a layer below may allow. Unset: no limit on approvers."""
+    deny_actions: list[DenyPattern] = []
+    """Added to every other layer's list (ADR-09)."""
 
     _names = field_validator("approvers", mode="before")(_names_only)
 
@@ -305,7 +312,17 @@ def _merge(
             "security": project.harness.security.model_copy(update=sections["security"]),
         }
     )
-    return project.model_copy(update={"harness": harness, "approvers": approvers}), problems
+    denied = [
+        *(managed.deny_actions if managed is not None else []),
+        *project.deny_actions,
+        *(local.deny_actions if local is not None else []),
+    ]
+    merged = {
+        "harness": harness,
+        "approvers": approvers,
+        "deny_actions": list(dict.fromkeys(denied)),  # every layer's, in order, once each
+    }
+    return project.model_copy(update=merged), problems
 
 
 def load_layered_config(path: str | Path, *, managed_path: Path | None = None) -> Layered:

@@ -1,6 +1,6 @@
 # ADR-09: Layered, managed configuration
 
-**Status:** Accepted 2026-12-10, amended 2026-12-10 (see "Amendment" below). Layers (H-30) and `config_hash` (H-31) built; `deny_actions` (H-32) not yet.
+**Status:** Accepted 2026-12-10, amended 2026-12-10 (see "Amendment" below). Built: layers (H-30), `config_hash` (H-31), `deny_actions` (H-32).
 **Date:** 2026-12-10
 
 **Threat.**
@@ -33,15 +33,15 @@
     max_duration_seconds: 900
     approval_timeout_seconds: 600
   approvers: [security-team, alice]   # the most a project may allow
-  deny_actions: ["delete_*", wire_abroad]   # accepted from H-32 on (see below)
+  deny_actions: ["delete_*", wire_abroad]
   ```
 - **Merge rules, one per kind of setting:**
   - Ceilings: the effective value is the smallest value set in any layer. A layer that sets a larger value is an error, not silently clamped.
     - An unset project value takes the managed ceiling. Only an **explicitly** set larger value is an error: the built-in default doesn't count (a managed `approval_timeout_seconds: 200` with the project unset gives 200, not an error about the default 300). An explicit `null` (unlimited) is larger than any ceiling.
     - The local file may not set a value above what the layers above give.
   - `approvers`: if the managed file lists approvers, a project's list must be a subset of it, and the effective list is the project's list. With no managed list, the project's list stands, as today. A local list must be a subset of the project's list, and then it is the effective list.
-  - `deny_actions`: the union of every layer. It is accepted only from H-32, which adds the parsing and the enforcement together: until then the key is refused as an unknown setting, so nobody writes a deny rule that isn't enforced. The gateway checks them on every call, **before** it asks the policy evaluator, and matches the action name against the globs (`fnmatch`) at call time.
-    - On a match the call is DENIED and recorded as a policy decision named `managed:deny`, so `runs inspect` shows why. The evaluator is never asked.
+  - `deny_actions`: the union of every layer. The project file may list them too. Each entry is a glob over action names (letters, digits, `_`, `-` and `* ? [ ] !`), matched against the whole name and case-sensitively (`fnmatchcase`). The gateway checks them on every call, **before** it asks the policy evaluator, at call time.
+    - On a match the call is DENIED and recorded as a policy decision named `managed_deny` (policy names allow no `:`), so `runs inspect` shows why. The evaluator is never asked.
     - Why in the gateway: actions are registered after the config is loaded, so the globs can't be expanded into per-action policies at load time. An application may also pass its own `policy=` evaluator, which would skip a deny list kept inside `PolicyEngine`. In the gateway, no evaluator can allow a denied action.
 - **Loosening fails closed.** A lower layer that would loosen a higher one stops startup. The error names the setting and both layers, and never echoes a value.
 - **Every run records the configuration it used.**
@@ -75,13 +75,12 @@
 - A project ceiling above the managed ceiling: startup refused, naming the setting and both layers.
 - A local file that loosens the project: refused. One that tightens it: the smaller value is used.
 - A project approver who isn't in the managed list: refused.
-- An action matching `deny_actions`: denied, even when a project policy allows it, and even with a custom `policy=` evaluator that allows everything. The decision is recorded as `managed:deny`.
+- An action matching `deny_actions`: denied, even when a project policy allows it, and even with a custom `policy=` evaluator that allows everything. The decision is recorded as `managed_deny`, and no approval is requested even when the evaluator would ask.
 - An action registered after the config was loaded and matching a glob: denied.
 - No managed file: behavior is exactly as today.
 - `config_hash`: identical for identical settings and policies (in any registration order); different after a ceiling, an approver, a policy version or a new policy; stored on the run and in `run.started`. A vanished managed file shows in `config_layers`.
 - A managed file writable by the current user: `config validate` warns, the harness logs it, and (H-31) `run.started` carries it.
 - An unset value takes the ceiling; the built-in default above a ceiling is not an error; an explicit `null` is.
-- `deny_actions` before H-32: refused as an unknown setting.
 - An environment variable naming another managed path: ignored.
 
 **Amendment (2026-12-10, while building H-30).**
@@ -90,3 +89,5 @@
 - Clarified: the local file has the managed file's format; an unset value takes the ceiling and only an explicit larger value is an error; local approvers narrow the project's list; the Windows path is fixed.
 
 **Amendment (2026-12-10, while building H-31).** No migration: the run record already keeps its fields as JSON, so `config_hash` is a new optional field there. `config validate` doesn't show a hash (it can't see the policies). `run.started` also records `config_layers`.
+
+**Amendment (2026-12-10, while building H-32).** The decision is named `managed_deny`, since policy names allow only letters, digits, `_` and `-`. The project file may list `deny_actions` too (added to the others). Globs are matched case-sensitively, the same on every platform.

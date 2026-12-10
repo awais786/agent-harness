@@ -22,6 +22,7 @@ text of an exception: both can contain secrets.
 """
 
 import asyncio
+import fnmatch
 import hashlib
 import re
 from collections.abc import Mapping
@@ -172,6 +173,9 @@ class ActionGateway:
     returns `approval_required`); a `defer` mode is reserved for later (ADR-07)."""
     approval_poll_seconds: float = 0.5
     """How often a waiting call looks for the decision."""
+    deny_actions: tuple[str, ...] = ()
+    """Globs of action names that are always DENIED, checked before the policy evaluator so
+    no evaluator can allow them (ADR-09). Set by `Harness.from_config`."""
 
     def __init__(
         self,
@@ -551,7 +555,16 @@ class ActionGateway:
     def _evaluate(
         self, run: Run, agent: Agent | None, registered: RegisteredAction, plain: JsonObject
     ) -> PolicyVerdict:
-        """Evaluate the policy; any error, or an unusable verdict, becomes a DENY."""
+        """Evaluate the policy; any error, or an unusable verdict, becomes a DENY. An action
+        matching `deny_actions` is denied without asking the evaluator (ADR-09)."""
+        name = registered.definition.name
+        for pattern in self.deny_actions:
+            if fnmatch.fnmatchcase(name, pattern):
+                return PolicyVerdict(
+                    outcome=PolicyOutcome.DENY,
+                    reason=f"action {name} matches deny_actions {pattern!r}",
+                    policy_name="managed_deny",
+                )
         try:
             if agent is None:
                 raise LookupError("run's agent not found")

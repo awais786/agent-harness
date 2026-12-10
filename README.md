@@ -132,8 +132,9 @@ Where to read next:
 cd harness && uv sync
 uv run python examples/bank_agent_demo.py        # scripted agent, no API key needed
 uv run python examples/openai_bank_agent.py      # a real model: set OPENAI_API_KEY first
-uv run python examples/flight_booking/challenge.py  # 14 challenges: double booking, fare change,
-                                                    # charged-then-timeout, kill -9, two agents racing
+uv run python examples/flight_booking/challenge.py  # 15 challenges: double booking, fare change,
+                                                    # charged-then-timeout, kill -9, two agents racing,
+                                                    # repeat=2 after a rejection
 ```
 
 ## Not built yet

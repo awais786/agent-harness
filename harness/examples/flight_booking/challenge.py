@@ -320,8 +320,8 @@ async def airline_down(h: Harness, _: Path) -> Verdict:
         print(f"    same key: {described(same)}")
     finally:
         admin("chaos", mode="ok")
-    retry = await book(h, "T9", "PK301", "Rabia Khan", "economy", 180, attempt=2)
-    print(f"    attempt-2 key: {described(retry)}")
+    retry = await book(h, "T9", "PK301", "Rabia Khan", "economy", 180, repeat=2)
+    print(f"    repeat 2: {described(retry)}")
     rows = bookings_for(booking_key("T9", "PK301", "Rabia Khan")) + bookings_for(
         booking_key("T9", "PK301", "Rabia Khan", 2)
     )
@@ -329,7 +329,45 @@ async def airline_down(h: Harness, _: Path) -> Verdict:
     ok = first.status == same.status == "failed" and retry.status == "succeeded" and len(rows) == 1
     return Verdict(
         HELD if ok else BROKEN,
-        "a definite failure is safe to retry, but only with a new key, which the app makes",
+        "a definite failure is safe to retry, but only on purpose: the app asks for repeat=2",
+    )
+
+
+async def repeat_after_rejection(h: Harness, _: Path) -> Verdict:
+    trip, flight, who = "T10", "EK603", "Bilal Ahmed"
+    no = await with_manager(h, book(h, trip, flight, who, "premium", 880), "reject")
+    print(f"    harness: {described(no)}")
+    asked = len(h.approvals.pending())
+    again = await book(h, trip, flight, who, "premium", 880)  # the agent just asks again
+    print(f"    same call: {described(again)}")
+    asked_again = len(h.approvals.pending()) != asked
+    seen: list[str] = []
+
+    def manager_looks() -> None:
+        (approval,) = h.approvals.pending()
+        with h.store.read() as tx:
+            execution = tx.action_executions.get(id=approval.action_execution_id)
+        repeat = execution.repeat if execution is not None else 1
+        seen.append(approval.action_name + (f" (repeat {repeat})" if repeat > 1 else ""))
+        print(f"    manager sees: {seen[-1]}")
+
+    retry = await with_manager(
+        h, book(h, trip, flight, who, "premium", 880, repeat=2), "approve", before=manager_looks
+    )
+    print(f"    repeat 2, approved: {described(retry)}")
+    first_rows = bookings_for(booking_key(trip, flight, who))
+    repeat_rows = bookings_for(booking_key(trip, flight, who, 2))
+    print(f"    airline: {len(first_rows) + len(repeat_rows)} booking(s)")
+    ok = (
+        no.status == "rejected"
+        and again.duplicate
+        and not asked_again
+        and seen == ["book_flight (repeat 2)"]
+        and retry.status == "succeeded"
+        and (len(first_rows), len(repeat_rows)) == (0, 1)
+    )
+    return Verdict(
+        HELD if ok else BROKEN, "a repeat is a new booking: it waits for the manager again"
     )
 
 
@@ -399,6 +437,7 @@ CHALLENGES: list[tuple[str, Callable[[Harness, Path], Awaitable[Verdict]]]] = [
     ("The airline is down", airline_down),
     ("The agent process is killed (kill -9) mid-booking", killed_mid_booking),
     ("Two agent processes race for the same booking", two_agents_race),
+    ("The manager rejects; the agent books again with repeat=2", repeat_after_rejection),
 ]
 
 

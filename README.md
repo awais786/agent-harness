@@ -288,37 +288,76 @@ harness.add_policy(Policy(name="deploys", action="deploy",
 
 When a rule says a call needs a person, the call **waits** until someone approves or rejects it, or it expires (default 300 s). The approval is locked to the exact arguments: change one digit and it no longer matches.
 
-List who may approve, by name, in `harness.yaml`:
+**Try it (about two minutes).** In a new folder, with the package installed:
+
+<!-- approval example: tested by harness/tests/test_readme.py -->
+**1. `harness.yaml`**: put your login name (`whoami`) under `approvers`:
 
 ```yaml
 project: { name: payments-bot }
 harness:
   storage: { path: .harness/data.db }
-  execution: { max_action_calls: 30, max_duration_seconds: 300 }
   security: { approval_timeout_seconds: 300 }
 agents:
   - { name: payments-bot }
-approvers: [alice]          # OS login names: the CLI decides as the user running it
+approvers: [your-login]   # OS login names: the CLI decides as the user running it
 ```
+
+**2. `payments.py`**: an agent that asks to send 500, over the 100 limit:
 
 ```python
-harness = Harness.from_config("harness.yaml")
+import asyncio
+
+from agentic_harness_core import Harness
+from agentic_harness_core.core.models import ArgumentLimit, Policy
+
+harness = Harness.from_config("harness.yaml")  # database, agent, approvers
+harness.add_policy(Policy(
+    name="payments", action="transfer", description="transfers over 100 need a person",
+    limits=(ArgumentLimit(argument="amount", max=100),),
+))
+
+@harness.action()
+async def transfer(amount: int, to: str) -> dict:
+    """Send money."""
+    return {"sent": amount, "to": to}
+
+async def main() -> None:
+    async with harness.run(agent="payments-bot") as run:
+        print("asking to send 500: approve it from another terminal", flush=True)
+        result = await run.call("transfer", {"amount": 500, "to": "ACME"})
+        print(result.status, result.result if result.error is None else result.error.message)
+
+asyncio.run(main())
 ```
 
-Then, from a second terminal while the agent waits:
+**3. Run it.** It stops and waits:
+
+```bash
+uv run python payments.py
+```
+
+**4. Approve from a second terminal**, in the same folder:
 
 ```
-$ agent-harness approvals list
+$ uv run agent-harness approvals list
 APPROVAL  ACTION    STATUS   ARGUMENTS                      EXPIRES
 444aee14  transfer  pending  {"amount": 500, "to": "ACME"}  2026-12-09 15:06:20
 
-$ agent-harness approvals approve 444aee14
+$ uv run agent-harness approvals approve 444aee14
+approval     444aee14-9c1d-4f0e-b7a2-3d5e8f6a1b20
 action       transfer
 arguments    {"amount": 500, "to": "ACME"}
-reason       amount above 100
-approve this as alice? [y/N]: y
-transfer approved by alice
+reason       amount above 100: transfers over 100 need a person
+run          1e570839-d7f4-4500-a83a-e098a5f02b28
+status       pending
+requested    2026-12-09 15:01:20
+expires      2026-12-09 15:06:20
+approve this as your-login? [y/N]: y
+transfer approved by your-login
 ```
+
+The first terminal then prints `succeeded {'sent': 500, 'to': 'ACME'}`. Answer `reject` instead and it prints `rejected`, and nothing is sent. Change `500` to `50` and it runs at once, with no approval needed.
 
 - The approver is the OS user running the command. The decision is applied by the waiting agent's process, and counts only if that name is in the agent's `approvers`. The command waits up to `--wait` seconds (default 10) to show the outcome.
 - Refused, and recorded: an approval already decided or expired, someone not in `approvers`, the run's own agent, or arguments changed since the request. Of two people deciding at once, exactly one wins.

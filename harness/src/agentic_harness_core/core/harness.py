@@ -25,7 +25,7 @@ from agentic_harness_core.core.commands import Commands
 from agentic_harness_core.core.config import (
     ExecutionConfig,
     HarnessConfig,
-    load_config,
+    load_layered_config,
     storage_path,
 )
 from agentic_harness_core.core.enums import ActorKind, DisplayStatus, EventType, RunState
@@ -63,6 +63,8 @@ from agentic_harness_core.core.verification import Verifier, Verifiers
 
 __all__ = ["HARNESS_ACTOR", "Harness", "RunContext"]
 
+_log = logging.getLogger(__name__)
+
 
 class Harness:
     """Execution-control layer for one project's agents, backed by a `Store`."""
@@ -78,7 +80,10 @@ class Harness:
         with `add_policy`; until a policy covers an action, calls to it are denied."""
         self.store = store
         self.config: HarnessConfig | None = None
-        """The loaded config file, when built with `from_config` (H-06)."""
+        """The loaded config, with every layer applied, when built with `from_config` (H-06,
+        ADR-09)."""
+        self.config_warnings: tuple[str, ...] = ()
+        """Warnings found while loading the config, e.g. a writable managed file (ADR-09)."""
         self.run_defaults = ExecutionConfig()
         """Limits applied to runs that don't set their own (from the config file)."""
         self.actions = ActionRegistry(store)
@@ -116,10 +121,18 @@ class Harness:
         )
 
     @classmethod
-    def from_config(cls, path: str | Path, *, policy: PolicyEvaluator | None = None) -> Self:
+    def from_config(
+        cls,
+        path: str | Path,
+        *,
+        policy: PolicyEvaluator | None = None,
+        managed_path: Path | None = None,
+    ) -> Self:
         """A harness built from a validated config file (H-06): its database, approval
-        timeout, default run limits, agents and approvers. Raises `ConfigError`."""
-        config = load_config(path)
+        timeout, default run limits, agents and approvers, with the managed and local layers
+        applied (ADR-09). `managed_path` is for tests only. Raises `ConfigError`."""
+        layered = load_layered_config(path, managed_path=managed_path)
+        config = layered.config
         db = storage_path(config, path)
         db.parent.mkdir(parents=True, exist_ok=True)
         harness = cls.sqlite(
@@ -128,6 +141,9 @@ class Harness:
             approval_timeout_seconds=config.harness.security.approval_timeout_seconds,
         )
         harness.config = config
+        harness.config_warnings = layered.warnings
+        for warning in layered.warnings:
+            _log.warning("%s", warning)
         harness.run_defaults = config.harness.execution
         for agent in config.agents:
             harness.register_agent(name=agent.name, description=agent.description,

@@ -121,6 +121,27 @@ def test_config_validate_reports_problems(project: Path) -> None:
     assert "harness.security.default_action" in out
 
 
+def test_config_validate_shows_layers_and_warnings(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentic_harness_core.core import config
+
+    managed = project / "managed.yaml"
+    managed.write_text("ceilings: { max_executions: 10 }\n")  # writable by this user
+    monkeypatch.setattr(config, "managed_config_path", lambda: managed)
+    (project / "harness.yaml").write_text("project: { name: x }\n")
+    (project / "harness.local.yaml").write_text("ceilings: { max_executions: 5 }\n")
+    code, out = cli("config", "validate")
+    assert code == 0
+    assert f"layers: {managed}, harness.yaml, harness.local.yaml" in out
+    assert "warning: the managed config" in out and "writable" in out
+    (project / "harness.yaml").write_text(
+        "project: { name: x }\nharness: { execution: { max_executions: 50 } }\n"
+    )
+    code, out = cli("config", "validate")
+    assert code == 2 and "more than the managed ceiling" in out
+
+
 def test_config_option_and_missing_file(project: Path) -> None:
     code, out = cli("--config", "elsewhere.yaml", "config", "validate")
     assert code == 2 and "config file not found" in out

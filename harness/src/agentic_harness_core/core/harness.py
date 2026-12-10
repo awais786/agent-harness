@@ -449,15 +449,17 @@ class RunContext:
         arguments: Mapping[str, object] | None = None,
         *,
         idempotency_key: str | None = None,
+        repeat: int = 1,
     ) -> GatewayResult:
         """Request a registered action through the Action Gateway: the only way to execute one.
 
         `idempotency_key` is the application's (never the agent's): a repeat with the same key
         returns the stored result instead of running again (ADR-08). Without one, the gateway
-        derives a fresh key per call."""
+        derives a fresh key per call. `repeat=2`, `3`, ... does the same call again on purpose
+        (key `<idempotency_key>#N`): a new execution, with the full rules and a new approval."""
         return await self._harness.gateway.call(
             self._run.id, action, arguments or {}, agent=self._agent,
-            idempotency_key=idempotency_key,
+            idempotency_key=idempotency_key, repeat=repeat,
         )  # fmt: skip
 
     def complete(self, *, claimed_result: JsonObject | None = None) -> None:

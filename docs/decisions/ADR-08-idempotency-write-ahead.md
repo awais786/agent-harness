@@ -1,6 +1,6 @@
 # ADR-08: Idempotency key ownership and the write-ahead rule
 
-**Status:** Accepted, amended 2026-12-10 (per-action retry policy removed)
+**Status:** Accepted, amended 2026-12-10 (per-action retry policy removed) and 2026-12-11 (intentional repeats, H-36)
 **Date:** 2026-12-09
 
 **Decision.**
@@ -24,3 +24,5 @@ Duplicates by existing state:
 **Crash cases.
 - Crash before the `EXECUTING` commit: nothing was sent, so it is safe to retry.
 - Crash after the commit but before or during the call: on restart the action becomes REQUIRES_RECONCILIATION and is never resent blindly.
+
+**Amendment (2026-12-11): intentional repeats (H-36).** `run.call(..., idempotency_key=key, repeat=N)` with N ≥ 2 uses the key `<key>#N`. This is not the removed retry policy: nothing repeats automatically, there is no retry budget, and the agent can't ask for it. Application code decides that a call is the same operation done again on purpose (a second order, a second booking), and the harness records that decision (`repeat` on the execution, in `action.requested`, on the result, and in the CLI's approval and action lists). Each repeat is a new execution: every rule applies, it needs its own approval, and an unknown outcome for the action in the run still blocks it. "One key, at most one execution" is unchanged: `<key>#2` run twice is a duplicate. `repeat` below 1, or above 1 without an application key, raises `ValueError`.

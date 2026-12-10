@@ -460,6 +460,22 @@ agent-harness agents list | inspect NAME
 
 IDs can be shortened to any unique prefix. `--config` (or `AGENT_HARNESS_CONFIG`) picks the config; the default is `./harness.yaml`. The config refuses unknown settings, switched-off safety controls and secrets, and errors name the setting without printing its value.
 
+**Config layers** ([ADR-09](docs/decisions/ADR-09-layered-managed-configuration.md)). Two more files can only tighten `harness.yaml`:
+
+```yaml
+# managed file, owned by an admin, at a fixed path:
+#   macOS   /Library/Application Support/AgentHarness/managed.yaml
+#   Linux   /etc/agent-harness/managed.yaml
+#   Windows C:\ProgramData\AgentHarness\managed.yaml
+# and harness.local.yaml next to harness.yaml (git-ignored), same format
+ceilings:                 # no lower layer may set more; an unset value takes the ceiling
+  max_executions: 10
+  approval_timeout_seconds: 600
+approvers: [security-team, alice]   # a lower layer's approvers must come from this list
+```
+
+A layer that sets more than a layer above it stops startup. `config validate` lists the files it read, and warns when the managed file is writable by you: then it is a default, not enforcement. For an organization, push the same managed file to every machine that runs agents (MDM, config management, a read-only mount in containers).
+
 ## What is stored
 
 One SQLite file (WAL mode, safe for several processes). Events and decisions are append-only, enforced by the database. The agent's own summary is stored as `claimed_result` and never changes a status: claims and evidence are kept apart.
@@ -506,11 +522,9 @@ Not built yet. Everything above works today.
 - Simulated services: partial fills and duplicate client-ID rejection, alongside the flight example's timeout and status lookup ([#29](../../issues/29)).
 - Evals with real models: run LLM agents (not scripted ones) through challenges like the flight example, and score how often they attempt what the rules forbid and whether the harness held.
 
-**Managed settings** (accepted in [ADR-09](docs/decisions/ADR-09-layered-managed-configuration.md), not built yet)
-- Config in layers: built-in floor, then a managed file owned by an admin, then the project's `harness.yaml`, then a git-ignored local file. Each layer can only tighten the ones above: lower ceilings, fewer approvers, more denied actions. A layer that tries to loosen stops startup.
-- For a whole organization: IT pushes the same managed file to every machine that runs agents (MDM on laptops, config management on servers, a read-only mount in containers), so every project gets the same floor.
-- Every run records a `config_hash`, so a config change between two runs shows in the audit.
-- The protection rests on OS-user separation, as approvals do: the agent's user must not be able to write the managed file.
+**Managed settings** (the rest of [ADR-09](docs/decisions/ADR-09-layered-managed-configuration.md); the layers themselves are built, see "Config layers" above)
+- `config_hash` on every run, so a config change between two runs shows in the audit ([#96](../../issues/96)).
+- `deny_actions`: action names (globs) that no project rule can allow, checked in the gateway before any policy ([#97](../../issues/97)).
 
 **Release**
 - v0.1-alpha: changelog and version notes ([#38](../../issues/38)). Not on PyPI until the harness has been used by two real agents; install from GitHub until then.

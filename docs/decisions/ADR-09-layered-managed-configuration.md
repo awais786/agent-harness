@@ -1,6 +1,6 @@
 # ADR-09: Layered, managed configuration
 
-**Status:** Accepted 2026-12-10 (not built yet)
+**Status:** Accepted 2026-12-10, amended 2026-12-10 (see "Amendment" below). Layers built (H-30); `config_hash` (H-31) and `deny_actions` (H-32) not yet.
 **Date:** 2026-12-10
 
 **Threat.**
@@ -17,12 +17,12 @@
   | 1. Built-in floor | The code (exists today) | The harness: `default_action: deny`, `require_policy: true`, `redact_secrets: true` can't be switched off |
   | 2. Managed | A fixed system path (below) | An admin. The agent's OS user can only read it. |
   | 3. Project | `harness.yaml` in the repo | The project, changed by review (CODEOWNERS) |
-  | 4. Local | `harness.local.yaml` next to it, git-ignored | One developer, for tightening only (e.g. shorter timeouts while testing) |
+  | 4. Local | `<name>.local.yaml` next to it (`harness.yaml` → `harness.local.yaml`), git-ignored, same format as the managed file | One developer, for tightening only (e.g. shorter timeouts while testing) |
 
 - **The managed file's path is fixed and can't be redirected:**
   - macOS: `/Library/Application Support/AgentHarness/managed.yaml`
   - Linux: `/etc/agent-harness/managed.yaml`
-  - Windows: `%ProgramData%\AgentHarness\managed.yaml`
+  - Windows: `C:\ProgramData\AgentHarness\managed.yaml` (fixed: the `ProgramData` environment variable is not read)
 
   There is no environment variable or CLI flag to point elsewhere, because an agent can set those. Tests pass a path to `Harness.from_config(..., managed_path=...)`. The agent never calls that function; the application does.
 - **What the managed file may contain (v1):**
@@ -33,12 +33,14 @@
     max_duration_seconds: 900
     approval_timeout_seconds: 600
   approvers: [security-team, alice]   # the most a project may allow
-  deny_actions: ["delete_*", wire_abroad]
+  deny_actions: ["delete_*", wire_abroad]   # accepted from H-32 on (see below)
   ```
 - **Merge rules, one per kind of setting:**
   - Ceilings: the effective value is the smallest value set in any layer. A layer that sets a larger value is an error, not silently clamped.
-  - `approvers`: if the managed file lists approvers, a project's list must be a subset of it, and the effective list is the project's list. With no managed list, the project's list stands, as today.
-  - `deny_actions`: the union of every layer. The gateway checks them on every call, **before** it asks the policy evaluator, and matches the action name against the globs (`fnmatch`) at call time.
+    - An unset project value takes the managed ceiling. Only an **explicitly** set larger value is an error: the built-in default doesn't count (a managed `approval_timeout_seconds: 200` with the project unset gives 200, not an error about the default 300). An explicit `null` (unlimited) is larger than any ceiling.
+    - The local file may not set a value above what the layers above give.
+  - `approvers`: if the managed file lists approvers, a project's list must be a subset of it, and the effective list is the project's list. With no managed list, the project's list stands, as today. A local list must be a subset of the project's list, and then it is the effective list.
+  - `deny_actions`: the union of every layer. It is accepted only from H-32, which adds the parsing and the enforcement together: until then the key is refused as an unknown setting, so nobody writes a deny rule that isn't enforced. The gateway checks them on every call, **before** it asks the policy evaluator, and matches the action name against the globs (`fnmatch`) at call time.
     - On a match the call is DENIED and recorded as a policy decision named `managed:deny`, so `runs inspect` shows why. The evaluator is never asked.
     - Why in the gateway: actions are registered after the config is loaded, so the globs can't be expanded into per-action policies at load time. An application may also pass its own `policy=` evaluator, which would skip a deny list kept inside `PolicyEngine`. In the gateway, no evaluator can allow a denied action.
 - **Loosening fails closed.** A lower layer that would loosen a higher one stops startup. The error names the setting and both layers, and never echoes a value.
@@ -47,7 +49,10 @@
   - This adds a column to the runs table (a new migration) and a field to the `run.started` payload. ADR-03 allows this without a new schema version, since it is a new optional field.
   - It is stored on the run and in the `run.started` event payload. `runs inspect` and `config validate` show it.
   - If two runs show different hashes, something changed in between, whether a file or a policy version.
-- **A writable managed file is reported.** If the running process's user can write the managed file, `config validate` warns and the harness records a `config.warning` event. It still starts, since on a single-user laptop that's expected. `config.warning` is a new event type, so it is added to the list in the harness spec (FR-11), as ADR-03 requires.
+- **A writable managed file is reported.** If the running process's user can write the managed file, the harness still starts (on a single-user laptop that's expected), and the warning is:
+  - printed by `config validate`;
+  - logged at startup and kept in `Harness.config_warnings`;
+  - stored in each run's `run.started` payload as `config_warnings`, next to `config_hash` (H-31). That's a new optional field, allowed by ADR-03.
 - **For a whole organization:** the managed file is per machine, so IT pushes the same file to every machine that runs agents, with tools it already has: MDM on laptops, config management on servers, a baked-in or read-only mounted file in containers, a read-only ConfigMap in Kubernetes. Every project on those machines then gets the same floor. The harness never fetches the file over the network: that would add a network dependency and a question of who serves the file and how it is verified, which those tools already answer.
 - **Out of scope here:**
   - Different managed rules per project or team on one machine (for example, a section per project name in the managed file).
@@ -73,5 +78,12 @@
 - An action registered after the config was loaded and matching a glob: denied.
 - No managed file: behavior is exactly as today.
 - `config_hash`: identical for identical settings and policies; different after a ceiling, an approver or a policy version changes; stored on the run and in `run.started`.
-- A managed file writable by the current user: `config validate` warns and a `config.warning` event is recorded.
+- A managed file writable by the current user: `config validate` warns, the harness logs it, and (H-31) `run.started` carries it.
+- An unset value takes the ceiling; the built-in default above a ceiling is not an error; an explicit `null` is.
+- `deny_actions` before H-32: refused as an unknown setting.
 - An environment variable naming another managed path: ignored.
+
+**Amendment (2026-12-10, while building H-30).**
+- No `config.warning` event: every event belongs to a run (ADR-03: `run_id`, a per-run `seq`), and a startup warning has no run. The warning is printed, logged, and carried in `run.started` instead.
+- `deny_actions` is refused until H-32 enforces it, instead of being parsed earlier: a deny rule that is accepted but not enforced would fail open.
+- Clarified: the local file has the managed file's format; an unset value takes the ceiling and only an explicit larger value is an error; local approvers narrow the project's list; the Windows path is fixed.

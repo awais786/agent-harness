@@ -31,7 +31,7 @@ from typing import Annotated, NoReturn, Protocol
 import typer
 
 from agentic_harness_core.core.approvals import Decision
-from agentic_harness_core.core.config import PRINCIPAL_PATTERN, ConfigError, load_config
+from agentic_harness_core.core.config import PRINCIPAL_PATTERN, ConfigError, load_layered_config
 from agentic_harness_core.core.enums import (
     ActorKind,
     ApprovalStatus,
@@ -197,16 +197,22 @@ def init(ctx: typer.Context) -> None:
 
 @config_app.command("validate")
 def config_validate(ctx: typer.Context) -> None:
-    """Check the config file; exit 2 with every problem listed if it is invalid."""
+    """Check the config file and its managed and local layers (ADR-09); exit 2 with every
+    problem listed if they are invalid."""
     path = _config_path(ctx)
     try:
-        config = load_config(path)
+        layered = load_layered_config(path)
     except ConfigError as exc:
         _fail(str(exc), 2)
+    config = layered.config
     typer.echo(
         f"{path} is valid: project {config.project.name}, {len(config.agents)} agent(s), "
         f"{len(config.approvers)} approver(s)"
     )
+    if len(layered.files) > 1:
+        typer.echo("layers: " + ", ".join(str(file) for file in layered.files))
+    for warning in layered.warnings:
+        typer.echo(f"warning: {warning}")
 
 
 # --- agents, runs, actions ----------------------------------------------------------------

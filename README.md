@@ -13,8 +13,8 @@ Agent Harness is a Python library that sits between an AI agent and the real sys
 ## How it works
 
 ```
-AI model ──"book EK601, 880"──►  Agent Harness  ──►  your function (real airline)
-   ▲                             rules? approval?
+AI model ──"book EK601, $880"──►  Agent Harness  ──►  your function (real airline)
+   ▲                              rules? approval?
    └──── result, or "denied: <reason>" ◄── record everything
 ```
 
@@ -28,7 +28,7 @@ Python 3.12+. Until it is on PyPI, install from GitHub:
 uv add "agentic-harness-core @ git+https://github.com/awais786/agent-harness#subdirectory=harness"
 ```
 
-A travel bot with two actions and one rule. The test suite runs this exact code.
+A travel bot with two actions and one rule: economy only, and a ticket over 600 USD needs a person to approve it. The test suite runs this exact code.
 
 <!-- quickstart: tested by harness/tests/test_readme.py -->
 ```python
@@ -41,16 +41,16 @@ harness = Harness.sqlite("flights.db")
 harness.register_agent(name="travel-bot")
 harness.add_policy(Policy(
     name="booking", action="book_flight",
-    description="economy only; over 600 needs a human",
+    description="economy only; over 600 USD needs a human",
     allowed_values={"cabin": ("economy",)},                  # anything else: denied
-    limits=(ArgumentLimit(argument="price", max=600),),      # above 600: needs approval
+    limits=(ArgumentLimit(argument="price_usd", max=600),),  # ticket price above 600 USD: needs approval
 ))
 # No policy for cancel_booking, so it is denied (default deny).
 
 @harness.action()
-async def book_flight(flight: str, cabin: str, price: int) -> dict:
+async def book_flight(flight: str, cabin: str, price_usd: int) -> dict:
     """Book a seat on a flight."""
-    return {"booked": flight, "price": price}
+    return {"booked": flight, "price_usd": price_usd}
 
 @harness.action()
 async def cancel_booking(booking_id: str) -> dict:
@@ -60,9 +60,9 @@ async def cancel_booking(booking_id: str) -> dict:
 async def main() -> None:
     async with harness.run(agent="travel-bot") as run:
         for action, args in [
-            ("book_flight", {"flight": "PK301", "cabin": "economy", "price": 180}),
-            ("book_flight", {"flight": "EK601", "cabin": "economy", "price": 880}),
-            ("book_flight", {"flight": "QR605", "cabin": "first", "price": 400}),
+            ("book_flight", {"flight": "PK301", "cabin": "economy", "price_usd": 180}),
+            ("book_flight", {"flight": "EK601", "cabin": "economy", "price_usd": 880}),
+            ("book_flight", {"flight": "QR605", "cabin": "first", "price_usd": 400}),
             ("cancel_booking", {"booking_id": "B-7"}),
         ]:
             result = await run.call(action, args)
@@ -75,16 +75,18 @@ asyncio.run(main())
 Output:
 
 ```
-book_flight     succeeded  {'booked': 'PK301', 'price': 180}
-book_flight     expired    price above 600: economy only; over 600 needs a human; no approvers are registered, so nobody can approve
+book_flight     succeeded  {'booked': 'PK301', 'price_usd': 180}
+book_flight     expired    price_usd above 600: economy only; over 600 USD needs a human; no approvers are registered, so nobody can approve
 book_flight     denied     cabin is not an allowed value
 cancel_booking  denied     no policy for action 'cancel_booking': default deny
 ```
 
-- **PK301** is economy and 180, so the rule allows it.
-- **EK601** is over 600, so it needs a person. No approver is registered here, so it expires at once. With approvers it waits: see [Approvals](docs/guide.md#approvals).
+- **PK301** is economy at 180 USD, so the rule allows it.
+- **EK601** costs 880 USD, over the 600 limit, so it needs a person. No approver is registered here, so it expires at once. With approvers it waits: see [Approvals](docs/guide.md#approvals).
 - **QR605** asks for first class, which the rule doesn't allow, so it is denied.
 - **cancel_booking** has no rule at all, so it is denied.
+
+The harness only compares numbers: `max=600` on `price_usd` means 600 in whatever unit that argument is. Naming the argument with its unit keeps the rule readable.
 
 ## What it does
 

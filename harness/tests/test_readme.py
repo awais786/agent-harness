@@ -1,4 +1,4 @@
-"""The README's quick start must run as written and print what the README shows."""
+"""The README's simple example and the guide's examples must run as written."""
 
 import re
 import subprocess
@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 README = Path(__file__).parents[2] / "README.md"
+GUIDE = Path(__file__).parents[2] / "docs" / "guide.md"
 MARKER = "<!-- quickstart: tested by harness/tests/test_readme.py -->"
 
 
@@ -73,8 +74,8 @@ class AsyncOpenAI:
 
 def blocks_after(marker: str) -> list[list[tuple[str, str]]]:
     """For each place the marker appears: the fenced blocks that follow it, as (lang, code)."""
-    text = README.read_text()
-    assert marker in text, f"{marker} is missing from README.md"
+    text = GUIDE.read_text()
+    assert marker in text, f"{marker} is missing from docs/guide.md"
     found: list[list[tuple[str, str]]] = []
     for part in text.split(marker)[1:]:
         blocks = re.findall(r"```(\w*)\n(.*?)```", part, flags=re.DOTALL)
@@ -120,7 +121,7 @@ def test_readme_rule_outcomes_table_matches_the_harness(tmp_path: Path) -> None:
     from agentic_harness_core import Harness
 
     flight_rule = blocks_after(RULES_MARKER)[0][0][1]
-    text = README.read_text().split(OUTCOMES_MARKER)[1]
+    text = GUIDE.read_text().split(OUTCOMES_MARKER)[1]
     rows = [
         [cell.strip() for cell in line.strip().strip("|").split("|")]
         for line in text.split("\n\n")[0].strip().splitlines()[2:]

@@ -488,6 +488,28 @@ uv run python examples/flight_booking/challenge.py  # 14 challenges: double book
                                                     # charged-then-timeout, kill -9, two agents racing
 ```
 
+## TODO
+
+Not built yet. Everything above works today.
+
+**Connectors** (an agent's tool calls go through the harness without hand wiring)
+- MCP server: harness actions as MCP tools, so any MCP client is governed ([#32](../../issues/32)). The other connectors build on it.
+- Claude Agent SDK: SDK sessions as runs, tool permissions through the policy engine ([#33](../../issues/33)).
+- Claude Code: a `PreToolUse` hook that checks built-in tools (Bash, Edit, ...) against policies, plus MCP for business actions ([#34](../../issues/34)).
+- Example agents on those connectors: one Claude Agent SDK agent, one non-Claude agent ([#35](../../issues/35), [#36](../../issues/36)).
+
+**Rules**
+- Cumulative limits: totals across calls, such as "at most 2,000 per trip" or "3 orders a day". Today a rule sees one call, so small calls can add up unasked (challenge #10 in the flight example). Until then: a `check=` function that reads your own records.
+
+**Evals and reliability**
+- Reliability suite: the 19 scenarios of spec section 12 under a `reliability` marker, each saving a SQLite fixture ([#30](../../issues/30)).
+- Simulated services: partial fills and duplicate client-ID rejection, alongside the flight example's timeout and status lookup ([#29](../../issues/29)).
+- Evals with real models: run LLM agents (not scripted ones) through challenges like the flight example, and score how often they attempt what the rules forbid and whether the harness held.
+
+**Release**
+- v0.1-alpha: changelog and version notes ([#38](../../issues/38)). Not on PyPI until the harness has been used by two real agents; install from GitHub until then.
+- Server API and dashboard ([#39](../../issues/39) to [#57](../../issues/57)): planned before the CLI took over approvals; to be rescoped.
+
 ## Design and development
 
 - Specs: [specs/01-harness-spec.md](specs/01-harness-spec.md). Decisions: [docs/decisions/](docs/decisions/) (ADR-01 to ADR-08).

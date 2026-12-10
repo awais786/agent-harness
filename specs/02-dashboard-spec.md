@@ -5,7 +5,7 @@
 **Frontend:** React + TypeScript · **Backend:** Agent Harness Management API (Part 1, `agentic-harness-core[server]`)
 **Communication:** REST + Server-Sent Events (SSE)
 
-Related: `specs/01-harness-spec.md`, `docs/decisions/` (ADR-01 to ADR-08).
+Related: `specs/01-harness-spec.md`, `docs/decisions/` (ADR-01 to ADR-08 accepted; ADR-09 proposed).
 
 ---
 

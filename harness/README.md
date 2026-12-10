@@ -76,7 +76,7 @@ The 880 USD booking needs a person; no approver is registered here, so it expire
 
 - **Rules** check every call before it runs. No rule means no.
 - **Approvals:** a risky call waits for a named person.
-- **Duplicates:** the same idempotency key never runs twice.
+- **Duplicates:** the same idempotency key never runs twice; to do the same thing again on purpose, pass `repeat=2`, `3`, ... (a new approval each time).
 - **Unknown outcomes:** a timeout after the other side may have acted is recorded as unknown, never retried blindly; a reconciler finds out.
 - **Verification:** a verifier checks the real system, not the agent's claim.
 - **Budgets** per run, and **managed settings** an admin can set so no project loosens them.

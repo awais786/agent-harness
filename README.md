@@ -34,8 +34,7 @@ A travel bot with two actions and one rule: economy only, and a ticket over 600 
 ```python
 import asyncio
 
-from agentic_harness_core import Harness
-from agentic_harness_core.core.models import ArgumentLimit, Policy
+from agentic_harness_core import ArgumentLimit, Harness, Policy
 
 harness = Harness.sqlite("flights.db")
 harness.register_agent(name="travel-bot")
@@ -99,6 +98,14 @@ The harness only compares numbers: `max=600` on `price_usd` means 600 in whateve
 - **Records:** an append-only SQLite log of every request, decision and result.
 
 It is not an LLM, an agent framework or a hosted service. It works with any model.
+
+## Limits
+
+- **One machine.** Everything is in one SQLite file; several machines can't share it.
+- **Approvals are made with the `agent-harness` command** by the OS user on the agent's machine, and nobody is notified.
+- **Run the agent as a different OS user from the approvers**, or it can approve its own requests ([ADR-06](docs/decisions/ADR-06-principals-approval-authentication.md)).
+- **Only routed calls are controlled:** close any other route the agent has to the same system.
+- **Python 3.12+, async API**, and no connectors yet.
 
 ## What's in this repo
 

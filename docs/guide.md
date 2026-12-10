@@ -23,9 +23,8 @@ import json
 
 from openai import AsyncOpenAI
 
-from agentic_harness_core import Harness
+from agentic_harness_core import ArgumentLimit, Harness, Policy
 from agentic_harness_core.connectors.tool_schema import dispatch_openai, openai_tools
-from agentic_harness_core.core.models import ArgumentLimit, Policy
 
 ORDERS = {"A-1": {"customer": "C-7", "total": 40}, "A-2": {"customer": "C-9", "total": 500}}
 
@@ -108,7 +107,7 @@ That is the whole pattern: **tools** (`@harness.action`), **rules** (`add_policy
 A normal `async` function. The type hints and docstring become the tool schema the model sees; inputs are validated before anything else.
 
 ```python
-from agentic_harness_core.core.actions import Secret
+from agentic_harness_core import Secret
 
 @harness.action(timeout_seconds=5, version=2)
 async def transfer_money(amount: int, to_account: str, api_key: Secret) -> dict:
@@ -130,8 +129,7 @@ The examples run after `harness = Harness.sqlite("data.db")`.
 <!-- example rules: tested by harness/tests/test_readme.py -->
 ```python
 # Flight booking: up to 600 goes through, above 600 a human approves, above 3000 never.
-from agentic_harness_core.core.enums import PolicyOutcome
-from agentic_harness_core.core.models import ArgumentLimit, Policy
+from agentic_harness_core import ArgumentLimit, Policy, PolicyOutcome
 
 harness.add_policy(Policy(
     name="booking",          # the rule's label: recorded with every decision it makes
@@ -190,8 +188,7 @@ A second example, sharing a rule between actions and adding a `check=` function:
 ```python
 # GitHub assistant: read anywhere; write only in listed repos; no @mentions; never merge.
 # (From a real assistant built on the harness.)
-from agentic_harness_core.core.enums import PolicyOutcome
-from agentic_harness_core.core.models import Policy
+from agentic_harness_core import Policy, PolicyOutcome
 
 WRITABLE = ("my-org/sandbox",)
 
@@ -249,8 +246,7 @@ approvers: [your-login]   # OS login names: the CLI decides as the user running 
 ```python
 import asyncio
 
-from agentic_harness_core import Harness
-from agentic_harness_core.core.models import ArgumentLimit, Policy
+from agentic_harness_core import ArgumentLimit, Harness, Policy
 
 harness = Harness.from_config("harness.yaml")  # database, agent, approvers
 harness.add_policy(Policy(

@@ -33,8 +33,7 @@ from urllib.parse import quote
 
 from agent import AGENT, APPROVER, book, booking_key, build, http, write_config
 
-from agentic_harness_core import Harness
-from agentic_harness_core.core.gateway import GatewayResult
+from agentic_harness_core import GatewayResult, Harness
 
 HERE = Path(__file__).resolve().parent
 HELD, LIMIT, BROKEN = "HELD", "KNOWN LIMIT", "BROKEN"

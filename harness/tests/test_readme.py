@@ -5,15 +5,18 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 README = Path(__file__).parents[2] / "README.md"
 GUIDE = Path(__file__).parents[2] / "docs" / "guide.md"
+PACKAGE_README = Path(__file__).parents[1] / "README.md"  # the PyPI page
 MARKER = "<!-- quickstart: tested by harness/tests/test_readme.py -->"
 
 
-def quickstart() -> tuple[str, str]:
+def quickstart(page: Path = README) -> tuple[str, str]:
     """The code block after the marker, and the output block that follows it."""
-    text = README.read_text()
-    assert MARKER in text, "the quick-start marker is missing from README.md"
+    text = page.read_text()
+    assert MARKER in text, f"the quick-start marker is missing from {page}"
     after = text.split(MARKER, 1)[1]
     blocks = re.findall(r"```(\w*)\n(.*?)```", after, flags=re.DOTALL)
     (lang, code), (_, output) = blocks[0], blocks[1]
@@ -21,8 +24,9 @@ def quickstart() -> tuple[str, str]:
     return code, output
 
 
-def test_readme_quickstart_runs_and_matches(tmp_path: Path) -> None:
-    code, expected = quickstart()
+@pytest.mark.parametrize("page", [README, PACKAGE_README], ids=["repo", "package"])
+def test_readme_quickstart_runs_and_matches(tmp_path: Path, page: Path) -> None:
+    code, expected = quickstart(page)
     script = tmp_path / "quickstart.py"
     script.write_text(code)
     out = subprocess.run(  # noqa: S603 - fixed interpreter, code from our own README

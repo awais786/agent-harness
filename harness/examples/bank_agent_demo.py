@@ -13,10 +13,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from agentic_harness_core import Harness
-from agentic_harness_core.core.actions import Secret
-from agentic_harness_core.core.enums import PolicyOutcome
-from agentic_harness_core.core.models import ArgumentLimit, Policy
+from agentic_harness_core import ArgumentLimit, Harness, Policy, PolicyOutcome, Secret
 
 # --- the outside world: a pretend bank ----------------------------------------------------
 

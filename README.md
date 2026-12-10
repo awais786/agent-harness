@@ -132,8 +132,8 @@ uv run python examples/flight_booking/challenge.py  # 14 challenges: double book
 ## Not built yet
 
 - **Connectors:** MCP server ([#32](../../issues/32)), Claude Agent SDK ([#33](../../issues/33)), Claude Code hook ([#34](../../issues/34)), and example agents on them ([#35](../../issues/35), [#36](../../issues/36)).
-- **Cumulative limits:** totals across calls ("at most 2,000 per trip"). Today a rule sees one call.
-- **Reliability suite** ([#30](../../issues/30)), richer simulated services ([#29](../../issues/29)), and evals with real models.
+- **Cumulative limits:** totals across calls ("at most 2,000 per trip"). Today a rule sees one call ([#103](../../issues/103)).
+- **Reliability suite** ([#30](../../issues/30)), richer simulated services ([#29](../../issues/29)), and evals with real models ([#104](../../issues/104)).
 - **Release:** v0.1-alpha notes ([#38](../../issues/38)); PyPI after two real agents use it. The server API and dashboard ([#39](../../issues/39) to [#57](../../issues/57)) are to be rescoped.
 
 ## Development

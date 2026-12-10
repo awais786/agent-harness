@@ -161,6 +161,10 @@ class PolicyEngine:
             raise PolicyConfigurationError(f"policy {policy.name!r} is already configured")
         self._policies[policy.name] = (policy, check)
 
+    def versions(self) -> list[tuple[str, int]]:
+        """Each configured policy's name and version, sorted by name (for `config_hash`)."""
+        return sorted((policy.name, policy.version) for policy, _ in self._policies.values())
+
     def evaluate(
         self, *, run: Run, agent: Agent, action: ActionDefinition, arguments: Mapping[str, object]
     ) -> PolicyVerdict:

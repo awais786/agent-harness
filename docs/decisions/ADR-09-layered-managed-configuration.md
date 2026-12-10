@@ -1,6 +1,6 @@
 # ADR-09: Layered, managed configuration
 
-**Status:** Accepted 2026-12-10, amended 2026-12-10 (see "Amendment" below). Layers built (H-30); `config_hash` (H-31) and `deny_actions` (H-32) not yet.
+**Status:** Accepted 2026-12-10, amended 2026-12-10 (see "Amendment" below). Layers (H-30) and `config_hash` (H-31) built; `deny_actions` (H-32) not yet.
 **Date:** 2026-12-10
 
 **Threat.**
@@ -45,9 +45,10 @@
     - Why in the gateway: actions are registered after the config is loaded, so the globs can't be expanded into per-action policies at load time. An application may also pass its own `policy=` evaluator, which would skip a deny list kept inside `PolicyEngine`. In the gateway, no evaluator can allow a denied action.
 - **Loosening fails closed.** A lower layer that would loosen a higher one stops startup. The error names the setting and both layers, and never echoes a value.
 - **Every run records the configuration it used.**
-  - The harness computes `config_hash`: SHA-256 of the canonical JSON of the merged settings, plus each registered policy's name and version. It is computed when a run starts, not when the config loads, because policies are registered after loading. With a custom `policy=` evaluator, the policies part is left out.
-  - This adds a column to the runs table (a new migration) and a field to the `run.started` payload. ADR-03 allows this without a new schema version, since it is a new optional field.
-  - It is stored on the run and in the `run.started` event payload. `runs inspect` and `config validate` show it.
+  - The harness computes `config_hash`: SHA-256 of the canonical JSON of the merged settings, plus each registered policy's name and version. It is computed when a run is created, not when the config loads, because policies are registered after loading. With a custom `policy=` evaluator, the policies part is left out.
+  - It is stored on the run (a new optional field of the run record, kept in its JSON `data` column, so no migration) and in the `run.started` payload, with `config_layers` (the files that were read) and `config_warnings`. ADR-03 allows these without a new schema version, since they are new optional fields.
+  - `runs inspect` shows it. `config validate` does not: it can't see the policies, which are registered in application code, so any hash it printed would never match a run's.
+  - `config_layers` makes a vanished managed file visible even when the merged settings happen to be identical (an empty managed file and no managed file give the same settings).
   - If two runs show different hashes, something changed in between, whether a file or a policy version.
 - **A writable managed file is reported.** If the running process's user can write the managed file, the harness still starts (on a single-user laptop that's expected), and the warning is:
   - printed by `config validate`;
@@ -77,7 +78,7 @@
 - An action matching `deny_actions`: denied, even when a project policy allows it, and even with a custom `policy=` evaluator that allows everything. The decision is recorded as `managed:deny`.
 - An action registered after the config was loaded and matching a glob: denied.
 - No managed file: behavior is exactly as today.
-- `config_hash`: identical for identical settings and policies; different after a ceiling, an approver or a policy version changes; stored on the run and in `run.started`.
+- `config_hash`: identical for identical settings and policies (in any registration order); different after a ceiling, an approver, a policy version or a new policy; stored on the run and in `run.started`. A vanished managed file shows in `config_layers`.
 - A managed file writable by the current user: `config validate` warns, the harness logs it, and (H-31) `run.started` carries it.
 - An unset value takes the ceiling; the built-in default above a ceiling is not an error; an explicit `null` is.
 - `deny_actions` before H-32: refused as an unknown setting.
@@ -87,3 +88,5 @@
 - No `config.warning` event: every event belongs to a run (ADR-03: `run_id`, a per-run `seq`), and a startup warning has no run. The warning is printed, logged, and carried in `run.started` instead.
 - `deny_actions` is refused until H-32 enforces it, instead of being parsed earlier: a deny rule that is accepted but not enforced would fail open.
 - Clarified: the local file has the managed file's format; an unset value takes the ceiling and only an explicit larger value is an error; local approvers narrow the project's list; the Windows path is fixed.
+
+**Amendment (2026-12-10, while building H-31).** No migration: the run record already keeps its fields as JSON, so `config_hash` is a new optional field there. `config validate` doesn't show a hash (it can't see the policies). `run.started` also records `config_layers`.

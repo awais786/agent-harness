@@ -300,6 +300,7 @@ def runs_inspect(ctx: typer.Context, run_id: str) -> None:
     typer.echo(f"agent        {names.get(run.agent_id, '?')}")
     typer.echo(f"state        {_state(run.state)}")
     typer.echo(f"created      {_when(run.created_at)}")
+    typer.echo(f"config       {run.config_hash[:12] if run.config_hash else '-'}  (config_hash)")
     typer.echo(f"ended        {_when(run.ended_at)}")
     if run.failure_reason:
         typer.echo(f"reason       {run.failure_reason}")

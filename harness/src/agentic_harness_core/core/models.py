@@ -148,6 +148,9 @@ class Run(_Model):
     ended_at: UtcDatetime | None = None
     claimed_result: JsonObject | None = None
     failure_reason: str | None = None
+    config_hash: str | None = None
+    """SHA-256 of the configuration this run used: the merged settings and each policy's name
+    and version (ADR-09). None for runs stored before it existed."""
 
 
 class Budget(_Model):

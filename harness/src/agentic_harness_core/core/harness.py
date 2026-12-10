@@ -13,6 +13,8 @@ Only the exception's type is recorded: its message could contain secrets.
 """
 
 import asyncio
+import hashlib
+import json
 import logging
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
@@ -82,6 +84,8 @@ class Harness:
         self.config: HarnessConfig | None = None
         """The loaded config, with every layer applied, when built with `from_config` (H-06,
         ADR-09)."""
+        self.config_layers: tuple[Path, ...] = ()
+        """The config files that were read, in layer order (ADR-09)."""
         self.config_warnings: tuple[str, ...] = ()
         """Warnings found while loading the config, e.g. a writable managed file (ADR-09)."""
         self.run_defaults = ExecutionConfig()
@@ -141,6 +145,7 @@ class Harness:
             approval_timeout_seconds=config.harness.security.approval_timeout_seconds,
         )
         harness.config = config
+        harness.config_layers = layered.files
         harness.config_warnings = layered.warnings
         for warning in layered.warnings:
             _log.warning("%s", warning)
@@ -331,6 +336,20 @@ class Harness:
 
     # --- runs ------------------------------------------------------------------------
 
+    def config_hash(self) -> str:
+        """SHA-256 (hex) of the configuration a run uses now (ADR-09): the merged settings, and
+        each policy's name and version when the policies are a `PolicyEngine` (a custom
+        evaluator's internals are not visible). Policy code is not covered: bump a policy's
+        `version` when you change it."""
+        policies = self.policy.versions() if isinstance(self.policy, PolicyEngine) else None
+        material = {
+            "settings": self.config.model_dump(mode="json") if self.config is not None else None,
+            "policies": policies,
+        }
+        return hashlib.sha256(
+            json.dumps(material, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+
     def create_run(
         self,
         agent: str,
@@ -350,7 +369,7 @@ class Harness:
                 raise AgentNotFoundError(agent)
             if not found[0].enabled:
                 raise AgentDisabledError(agent)
-            run = Run(agent_id=found[0].id)
+            run = Run(agent_id=found[0].id, config_hash=self.config_hash())
             tx.runs.insert(run)
             defaults = self.run_defaults
             tx.budgets.insert(
@@ -382,7 +401,14 @@ class Harness:
             max_duration_seconds=max_duration_seconds,
         )
         ctx = RunContext(self, run, agent_name=agent)
-        ctx._transition(RunState.RUNNING)
+        ctx._transition(
+            RunState.RUNNING,
+            payload={
+                "config_hash": run.config_hash,
+                "config_layers": [str(path) for path in self.config_layers],
+                "config_warnings": list(self.config_warnings),
+            },
+        )
         try:
             yield ctx
         except asyncio.CancelledError:
@@ -454,6 +480,7 @@ class RunContext:
         actor: Principal = HARNESS_ACTOR,
         claimed_result: JsonObject | None = None,
         failure_reason: str | None = None,
+        payload: JsonObject | None = None,
     ) -> None:
         secrets = self._harness.secrets
         if claimed_result is not None:
@@ -468,6 +495,7 @@ class RunContext:
                 actor=actor,
                 claimed_result=claimed_result,
                 failure_reason=failure_reason,
+                payload=payload,
             )
 
     def _finish_if_open(self, target: RunState, *, failure_reason: str | None = None) -> None:

@@ -244,7 +244,7 @@ agents:
 approvers: [alice]               # who may approve, by name (ADR-06)
 ```
 
-Layers (ADR-09), each able only to tighten the ones above: the built-in floor, a managed file owned by an admin at a fixed path (`/Library/Application Support/AgentHarness/managed.yaml`, `/etc/agent-harness/managed.yaml`, `C:\ProgramData\AgentHarness\managed.yaml`), the project file, and a git-ignored `<name>.local.yaml`. The managed and local files hold `ceilings` (no lower layer may set more) and `approvers` (the most a lower layer may allow). A loosening layer stops startup; a managed file writable by the running user is reported.
+Layers (ADR-09), each able only to tighten the ones above: the built-in floor, a managed file owned by an admin at a fixed path (`/Library/Application Support/AgentHarness/managed.yaml`, `/etc/agent-harness/managed.yaml`, `C:\ProgramData\AgentHarness\managed.yaml`), the project file, and a git-ignored `<name>.local.yaml`. The managed and local files hold `ceilings` (no lower layer may set more) and `approvers` (the most a lower layer may allow). A loosening layer stops startup; a managed file writable by the running user is reported. Every run stores `config_hash` (SHA-256 of the merged settings and each policy's name and version), and `run.started` carries it with `config_layers` and `config_warnings`.
 
 ### FR-13 CLI
 

@@ -91,7 +91,7 @@ The harness only compares numbers: `max=600` on `price_usd` means 600 in whateve
 
 - **Rules** check every call before it runs. No rule means no.
 - **Approvals:** a risky call waits for a named person to approve it.
-- **Duplicates:** the same idempotency key never runs twice.
+- **Duplicates:** the same idempotency key never runs twice; to do the same thing again on purpose, pass `repeat=2`, `3`, ... (a new approval each time).
 - **Unknown outcomes:** a timeout after the other side may have acted is recorded as unknown, never retried blindly; a **reconciler** finds out what happened.
 - **Verification:** a verifier checks the real system, not the agent's claim.
 - **Budgets** per run, and **managed settings** an admin can set so no project can loosen them.

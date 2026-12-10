@@ -122,3 +122,18 @@ def test_key_file_loader(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
     assert "OPENAI_MODEL" not in os.environ  # empty values ignored
     assert os.environ["OPENAI_BASE_URL"] == "http://from-shell"  # the shell wins over the file
     demo.load_env_file(tmp_path / "does-not-exist")  # a missing file is fine
+
+
+# --- the flight-booking challenge: a real airline process, crashes and races ----------------
+
+
+def test_flight_booking_challenge(tmp_path: Path) -> None:
+    out = subprocess.run(  # noqa: S603 - fixed interpreter and script
+        [sys.executable, str(EXAMPLES / "flight_booking" / "challenge.py"), str(tmp_path)],
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert "13 held, 1 known limit, 0 broken" in out.stdout
+    assert "The airline charged 4,290 in total." in out.stdout  # nothing booked twice

@@ -506,13 +506,19 @@ Not built yet. Everything above works today.
 - Simulated services: partial fills and duplicate client-ID rejection, alongside the flight example's timeout and status lookup ([#29](../../issues/29)).
 - Evals with real models: run LLM agents (not scripted ones) through challenges like the flight example, and score how often they attempt what the rules forbid and whether the harness held.
 
+**Managed settings** (proposed in [ADR-09](docs/decisions/ADR-09-layered-managed-configuration.md), not accepted yet)
+- Config in layers: built-in floor, then a managed file owned by an admin, then the project's `harness.yaml`, then a git-ignored local file. Each layer can only tighten the ones above: lower ceilings, fewer approvers, more denied actions. A layer that tries to loosen stops startup.
+- For a whole organization: IT pushes the same managed file to every machine that runs agents (MDM on laptops, config management on servers, a read-only mount in containers), so every project gets the same floor.
+- Every run records a `config_hash`, so a config change between two runs shows in the audit.
+- The protection rests on OS-user separation, as approvals do: the agent's user must not be able to write the managed file.
+
 **Release**
 - v0.1-alpha: changelog and version notes ([#38](../../issues/38)). Not on PyPI until the harness has been used by two real agents; install from GitHub until then.
 - Server API and dashboard ([#39](../../issues/39) to [#57](../../issues/57)): planned before the CLI took over approvals; to be rescoped.
 
 ## Design and development
 
-- Specs: [specs/01-harness-spec.md](specs/01-harness-spec.md). Decisions: [docs/decisions/](docs/decisions/) (ADR-01 to ADR-08).
+- Specs: [specs/01-harness-spec.md](specs/01-harness-spec.md). Decisions: [docs/decisions/](docs/decisions/) (ADR-01 to ADR-08 accepted; ADR-09 proposed).
 - Start reading the code at `harness/src/agentic_harness_core/core/gateway.py`.
 
 ```bash

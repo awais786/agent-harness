@@ -4,7 +4,7 @@ Python execution-control layer for AI agents (Part 1) + React dashboard (Part 2)
 
 ## Sources of truth
 - Specs: specs/01-harness-spec.md, specs/02-dashboard-spec.md
-- Decisions: docs/decisions/ADR-01..ADR-08 (all Accepted)
+- Decisions: docs/decisions/ADR-01..ADR-08 (Accepted), ADR-09 (Proposed: not binding until accepted)
 - Tickets: docs/agent-harness-tickets.md (GitHub issues #2-#57; ID map in tools/created-issues.json)
 - Accepted ADRs are binding. If work requires changing one, stop and propose the change; never deviate silently.
 - The design is settled: do not brainstorm alternatives to the specs unless asked.

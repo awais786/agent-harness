@@ -4,7 +4,7 @@
 **Status:** Implementation specification
 **License:** MIT · **Language:** Python 3.12+ · **Package manager:** uv · **Storage:** SQLite
 
-Related: `specs/02-dashboard-spec.md` (Part 2), `docs/decisions/` (ADR-01 to ADR-08).
+Related: `specs/02-dashboard-spec.md` (Part 2), `docs/decisions/` (ADR-01 to ADR-08 accepted; ADR-09 proposed).
 
 ---
 

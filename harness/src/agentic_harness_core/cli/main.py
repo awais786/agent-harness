@@ -20,6 +20,7 @@ confirmation, so an approver sees exactly what they approve (ADR-05).
 
 import getpass
 import json
+import os
 import re
 import time
 from collections.abc import Iterator, Sequence
@@ -154,9 +155,25 @@ def _table(rows: list[list[str]], header: list[str]) -> None:
         )
 
 
+def _os_account() -> str:
+    """The OS account running this process (ADR-06), from the operating system itself.
+
+    Not `getpass.getuser()` on POSIX: it reads LOGNAME, USER, LNAME and USERNAME first, so any
+    process could act as an approver by setting a variable (`USER=alice agent-harness ...`).
+    Windows has no `pwd` module, so there it is still `getpass.getuser()`."""
+    try:
+        import pwd
+    except ImportError:  # pragma: no cover - Windows
+        return getpass.getuser()
+    try:
+        return pwd.getpwuid(os.getuid()).pw_name
+    except KeyError:  # a uid with no account name (some containers): refuse, never guess
+        _fail(f"OS user id {os.getuid()} has no account name, so it cannot be an approver")
+
+
 def _principal() -> str:
-    """Who is running this command: the OS user (ADR-06)."""
-    principal = getpass.getuser()
+    """Who is running this command: the OS account (ADR-06)."""
+    principal = _os_account()
     if not _PRINCIPAL.fullmatch(principal):
         _fail(f"invalid principal name {principal!r}")
     return principal

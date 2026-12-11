@@ -164,7 +164,8 @@ CLI = "from agentic_harness_core.cli import main; main()"
 
 def _approval_example(tmp_path: Path, decision: str) -> str:
     """Run the README's approval example: the agent waits; we decide from the real CLI."""
-    import getpass
+    import os
+    import pwd
     import time
 
     from agentic_harness_core import Harness
@@ -172,7 +173,8 @@ def _approval_example(tmp_path: Path, decision: str) -> str:
     blocks = blocks_after(APPROVAL_MARKER)[0]
     (yaml_lang, yaml_text), (py_lang, code) = blocks[0], blocks[1]
     assert (yaml_lang, py_lang) == ("yaml", "python")
-    (tmp_path / "harness.yaml").write_text(yaml_text.replace("your-login", getpass.getuser()))
+    login = pwd.getpwuid(os.getuid()).pw_name
+    (tmp_path / "harness.yaml").write_text(yaml_text.replace("your-login", login))
     (tmp_path / "payments.py").write_text(code)
     agent = subprocess.Popen(
         [sys.executable, "payments.py"], cwd=tmp_path, stdout=subprocess.PIPE, text=True

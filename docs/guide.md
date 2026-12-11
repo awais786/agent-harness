@@ -102,6 +102,37 @@ sqlite3 support.db "SELECT outcome, policy_name, reason FROM policy_decisions;"
 
 That is the whole pattern: **tools** (`@harness.action`), **rules** (`add_policy`), and **route every tool call** through `dispatch_openai` (or `dispatch_anthropic` for Claude). Swap in your own tools and rules.
 
+## The smallest useful setup
+
+You don't need every feature. Most agents start with two, and add the rest when a real need shows up:
+
+1. **Rules** (`add_policy`): what the agent may do, and the limits. An action with no rule is denied.
+2. **Records**: every call, decision and result, written before and after the action runs. You get these just by
+   routing calls through the harness.
+
+A tool that places orders, for example, can start with one rule and one action:
+
+```python
+harness.add_policy(Policy(
+    name="orders", action="place_order",
+    allowed_values={"side": ("BUY", "SELL")},
+    limits=(ArgumentLimit(argument="quantity", max=500, exceeded=PolicyOutcome.DENY),),
+))
+
+@harness.action(name="place_order")
+async def place_order(side: str, symbol: str, quantity: int) -> dict:
+    ...
+```
+
+Add the others when you hit the problem they solve:
+
+| Add | When |
+|---|---|
+| Approvals (`PolicyOutcome.REQUIRE_APPROVAL`) | A person must say yes to some calls, **and** the agent runs as a different OS user from the approvers (see the README's limits). |
+| `idempotency_key` / `repeat` | The same request may arrive twice and must happen once (a retried webhook, an agent that repeats itself). |
+| Verification, reconcilers | You must check the real system afterwards, or settle unknown outcomes automatically. |
+| Budgets | You want a cap on calls or time per run. |
+
 ## Actions
 
 A normal `async` function. The type hints and docstring become the tool schema the model sees; inputs are validated before anything else.

@@ -6,6 +6,8 @@ same checks and compare-and-set as every other decision, against its own approve
 """
 
 import asyncio
+import importlib
+import os
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -23,13 +25,18 @@ from agentic_harness_core.core.models import ArgumentLimit, Policy
 runner = CliRunner()
 
 
+# the module, not the `main` function that `agentic_harness_core.cli` exports under the same name
+cli_main = importlib.import_module("agentic_harness_core.cli.main")
+_REAL_OS_ACCOUNT = cli_main._os_account
+
+
 @pytest.fixture
 def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """A project folder; the CLI runs from it, as alice."""
     folder = tmp_path / "project"
     folder.mkdir()
     monkeypatch.delenv("AGENT_HARNESS_CONFIG", raising=False)
-    monkeypatch.setattr("getpass.getuser", lambda: "alice")
+    monkeypatch.setattr(cli_main, "_os_account", lambda: "alice")
     monkeypatch.chdir(folder)
     return folder
 
@@ -352,7 +359,7 @@ def test_someone_who_is_not_an_approver_is_refused_by_the_agent(
     config = configure(project)
     harness, sent = agent(config)
     _, approval_id = request_approval(harness)
-    monkeypatch.setattr("getpass.getuser", lambda: "mallory")
+    monkeypatch.setattr(cli_main, "_os_account", lambda: "mallory")
     with agent_process(config):
         code, out = cli("approvals", "approve", approval_id, "--yes")
     assert code == 1 and "mallory is not a registered approver" in out
@@ -437,7 +444,7 @@ def test_invalid_principal_names_are_refused(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     configure(project)
-    monkeypatch.setattr("getpass.getuser", lambda: "../../etc/x")
+    monkeypatch.setattr(cli_main, "_os_account", lambda: "../../etc/x")
     code, out = cli("approvals", "approve", "x", "--yes")
     assert code == 1 and "invalid principal name" in out
 
@@ -519,3 +526,32 @@ def test_a_repeat_is_shown_to_the_approver(project: Path) -> None:
     code, out = cli("actions", "list", run_id)
     assert code == 0 and "transfer (repeat 2)" in out
     harness.close()
+
+
+def test_the_principal_is_the_os_account_not_an_environment_variable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#119: whoever starts the process sets USER and LOGNAME, so they can't name the approver."""
+    import pwd
+
+
+    real = pwd.getpwuid(os.getuid()).pw_name
+    for name in ("LOGNAME", "USER", "LNAME", "USERNAME"):
+        monkeypatch.setenv(name, "someone-else")
+    assert cli_main._os_account() == real
+
+
+def test_an_os_account_without_a_name_cannot_approve(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import pwd
+
+
+    def no_name(uid: int) -> pwd.struct_passwd:
+        raise KeyError(uid)
+
+    configure(project)
+    monkeypatch.setattr(cli_main, "_os_account", _REAL_OS_ACCOUNT)  # undo the fixture's "alice"
+    monkeypatch.setattr(pwd, "getpwuid", no_name)
+    code, out = cli("approvals", "approve", "x", "--yes")
+    assert code == 1 and "has no account name" in out

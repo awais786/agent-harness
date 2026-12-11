@@ -90,7 +90,7 @@ Know these before you deploy it:
 - **Approvals are made with the `agent-harness` command**, by the OS user who runs it, on the agent's machine. Nobody is notified that an approval is waiting.
 - **Run the agent as a different OS user from the approvers.** An agent that runs as an approver, or can write the database or config, can approve its own requests ([ADR-06](https://github.com/awais786/agent-harness/blob/main/docs/decisions/ADR-06-principals-approval-authentication.md)).
 - **Only routed calls are controlled.** If the agent can reach the same system another way (a shell, a direct API client), close that route.
-- **Python 3.12+, async API.** No connectors yet: wire your agent's tool calls to `run.call(...)` yourself (an MCP server is planned).
+- **Python 3.12+, async API.** OpenAI and Anthropic tool calls plug in with `dispatch_openai` / `dispatch_anthropic` (`agentic_harness_core.connectors.tool_schema`); anything else calls `run.call(...)` directly. No MCP server yet.
 
 ## More
 

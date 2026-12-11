@@ -36,10 +36,10 @@ from agentic_harness_core.core.actions import ActionRegistry
 from agentic_harness_core.core.enums import ActionState, EventType, RunState
 from agentic_harness_core.core.errors import ActionNotFoundError, HarnessError
 from agentic_harness_core.core.events import record_event
-from agentic_harness_core.core.models import HARNESS_ACTOR, JsonObject, Principal
+from agentic_harness_core.core.models import HARNESS_ACTOR, JsonObject, Principal, Run
 from agentic_harness_core.core.redaction import SecretValues, scrub_object, scrub_text
 from agentic_harness_core.core.runs import transition_run
-from agentic_harness_core.core.storage import Store
+from agentic_harness_core.core.storage import Store, Transaction
 
 __all__ = [
     "UNKNOWN_STATES",
@@ -48,6 +48,7 @@ __all__ = [
     "Reconciler",
     "Reconciliation",
     "Reconciliations",
+    "close_recovered_run",
 ]
 
 UNKNOWN_STATES = (ActionState.OUTCOME_UNKNOWN, ActionState.REQUIRES_RECONCILIATION)
@@ -100,6 +101,20 @@ class Reconciled:
 
 
 Reconciler = Callable[[ReconcileRequest], Awaitable[Reconciliation]]
+
+
+def close_recovered_run(tx: Transaction, run: Run, actor: Principal) -> None:
+    """A run left RECOVERY_REQUIRED by a crash becomes FAILED once none of its actions is
+    unknown: its conversation is never replayed."""
+    if run.state is not RunState.RECOVERY_REQUIRED:
+        return
+    still_open = [
+        e for state in UNKNOWN_STATES
+        for e in tx.action_executions.find(where={"run_id": run.id, "state": state})
+    ]  # fmt: skip
+    if not still_open:
+        transition_run(tx, run, RunState.FAILED, actor=actor,
+                       failure_reason=_INTERRUPTED_RUN)  # fmt: skip
 
 
 class Reconciliations:
@@ -190,14 +205,8 @@ class Reconciliations:
             else:  # still unknown: no state change, but the attempt is on record
                 record_event(tx, type=EventType.RECOVERY_REQUIRED, run=run, actor=actor,
                              action_execution_id=execution.id, payload=payload)  # fmt: skip
-            if execution.state in _SETTLED and run.state is RunState.RECOVERY_REQUIRED:
-                still_open = [
-                    e for state in UNKNOWN_STATES
-                    for e in tx.action_executions.find(where={"run_id": run.id, "state": state})
-                ]  # fmt: skip
-                if not still_open:
-                    transition_run(tx, run, RunState.FAILED, actor=actor,
-                                   failure_reason=_INTERRUPTED_RUN)  # fmt: skip
+            if execution.state in _SETTLED:
+                close_recovered_run(tx, run, actor)
         return Reconciled(execution.id, execution.state, reason)
 
     async def _ask(self, reconciler: Reconciler, request: ReconcileRequest) -> Reconciliation:

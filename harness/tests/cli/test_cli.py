@@ -14,10 +14,10 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from agentic_harness_core import Harness
+from agentic_harness_core import Harness, OutcomeUnknownError
 from agentic_harness_core.cli import app
 from agentic_harness_core.core.actions import Secret
-from agentic_harness_core.core.enums import ApprovalStatus, CommandStatus, RunState
+from agentic_harness_core.core.enums import ActionState, ApprovalStatus, CommandStatus, RunState
 from agentic_harness_core.core.models import ArgumentLimit, Policy
 
 runner = CliRunner()
@@ -210,6 +210,74 @@ def test_ids_must_match_exactly_one_record(project: Path) -> None:
     assert code == 1 and "no run matches" in out
     code, out = cli("runs", "inspect", "")
     assert code == 1
+    harness.close()
+
+
+def unknown_order(config: Path) -> tuple[Harness, str]:
+    """An order whose outcome is unknown, on an action that holds while unknown."""
+    harness = Harness.from_config(config)
+
+    @harness.action(hold_while_unknown=("to",))
+    async def transfer(amount: int, to: str) -> dict[str, object]:
+        """Send money; the bank goes silent."""
+        raise OutcomeUnknownError("no answer")
+
+    harness.add_policy(Policy(name="payments", action="transfer"))
+
+    async def main() -> str:
+        async with harness.run(agent="payer") as run:
+            result = await run.call("transfer", {"amount": 5, "to": "ACME"})
+            assert result.action_execution_id is not None
+            return result.action_execution_id
+
+    return harness, asyncio.run(main())
+
+
+def test_actions_resolve_settles_an_unknown_outcome(project: Path) -> None:
+    harness, execution_id = unknown_order(configure(project))
+    code, out = cli("actions", "resolve", execution_id[:8], "--did-not-happen",
+                    "--reason", "not in the bank statement", "--yes")  # fmt: skip
+    assert code == 0, out
+    assert "resolved by alice: failed" in out
+    with harness.store.read() as tx:
+        execution = tx.action_executions.get(id=execution_id)
+    assert execution is not None and execution.state is ActionState.FAILED
+    harness.close()
+
+
+def test_actions_resolve_asks_first(project: Path) -> None:
+    harness, execution_id = unknown_order(configure(project))
+    args = ["actions", "resolve", execution_id, "--happened", "--reason", "seen"]
+    declined = runner.invoke(app, args, input="n\n")
+    assert declined.exit_code != 0 and "nothing was recorded" in declined.output
+    assert "outcome_unknown" in declined.output  # shown before asking
+    confirmed = runner.invoke(app, args, input="y\n")
+    assert confirmed.exit_code == 0, confirmed.output
+    assert "resolved by alice: succeeded" in confirmed.output
+    harness.close()
+
+
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        (["--reason", "x"], "--happened or --did-not-happen"),
+        (["--happened"], "--reason is required"),
+    ],
+)
+def test_actions_resolve_needs_an_answer_and_a_reason(
+    project: Path, args: list[str], message: str
+) -> None:
+    harness, execution_id = unknown_order(configure(project))
+    code, out = cli("actions", "resolve", execution_id, *args, "--yes")
+    assert code != 0 and message in out
+    harness.close()
+
+
+def test_only_an_approver_may_resolve(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    harness, execution_id = unknown_order(configure(project))
+    monkeypatch.setattr("getpass.getuser", lambda: "mallory")
+    code, out = cli("actions", "resolve", execution_id, "--happened", "--reason", "x", "--yes")
+    assert code != 0 and "mallory is not an approver" in out
     harness.close()
 
 

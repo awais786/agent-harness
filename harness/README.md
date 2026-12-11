@@ -78,6 +78,7 @@ The 880 USD booking needs a person; no approver is registered here, so it expire
 - **Approvals:** a risky call waits for a named person.
 - **Duplicates:** the same idempotency key never runs twice; to do the same thing again on purpose, pass `repeat=2`, `3`, ... (a new approval each time).
 - **Unknown outcomes:** a timeout after the other side may have acted is recorded as unknown, never retried blindly; a reconciler finds out.
+- **Hold while unknown:** an action registered with `hold_while_unknown=(...)` is held, across runs, while an earlier call with the same values for those arguments is still running or unknown; a person who checked settles it with `agent-harness actions resolve`.
 - **Verification:** a verifier checks the real system, not the agent's claim.
 - **Budgets** per run, and **managed settings** an admin can set so no project loosens them.
 - **Records:** an append-only log of every request, decision and result.

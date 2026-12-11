@@ -339,6 +339,22 @@ async def find_transfer(request: ReconcileRequest) -> Reconciliation:
 
 At startup, after a crash: `harness.recover(agent="payments-bot")`, then `await harness.reconcile_all(agent="payments-bot")`. Cut-off actions are never resent, and the conversation is never replayed. Approvals a stopped call was waiting for are expired (its run fails), and decisions sent for them afterwards are refused, so nothing hangs or runs late.
 
+**Hold while unknown, across runs.** The guard above only sees its own run. If your application starts one run per command (a CLI that places one order each time it runs), opt the action in:
+
+```python
+@harness.action(hold_while_unknown=("symbol", "side", "account"))
+async def place_order(symbol: str, side: str, quantity: int, account: Secret) -> dict: ...
+```
+
+While an earlier `place_order` with the same symbol, side and account is still running or unknown, a new one is refused in any run (`outcome_unknown`, naming the earlier call); quantity doesn't matter. A call cut off by a crash holds too, even before `recover()`. The hold is checked again when an approval arrives. Without a reconciler, a person checks the real system and records the answer, which settles the call and lifts the hold:
+
+```bash
+agent-harness actions resolve ID --happened --reason "in the broker's order book"
+agent-harness actions resolve ID --did-not-happen --reason "not in the order book"
+```
+
+Only an approver may resolve, only an unknown outcome or a call left running by a dead process, only once. Secret argument values typed into the reason are redacted. In code: `harness.resolve(id, happened=..., by=..., reason=...)`.
+
 **Verification.** "Done" is a claim. A verifier checks the real system right after the action succeeds:
 
 ```python
@@ -371,7 +387,7 @@ agent-harness init                       # a starter harness.yaml
 agent-harness config validate
 agent-harness approvals list | inspect ID | approve ID | reject ID
 agent-harness runs list | inspect ID | cancel ID
-agent-harness actions list RUN
+agent-harness actions list RUN | resolve ID --happened|--did-not-happen --reason TEXT
 agent-harness agents list | inspect NAME
 ```
 

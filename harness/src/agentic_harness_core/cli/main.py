@@ -354,6 +354,44 @@ def actions_list(ctx: typer.Context, run_id: str) -> None:
     )  # fmt: skip
 
 
+@actions_app.command("resolve")
+def actions_resolve(
+    ctx: typer.Context,
+    execution_id: str,
+    happened: Annotated[
+        bool | None,
+        typer.Option("--happened/--did-not-happen", help="What you found in the real system."),
+    ] = None,
+    reason: Annotated[str, typer.Option("--reason", help="What you checked.")] = "",
+    yes: YesOption = False,
+) -> None:
+    """Record what happened to an action whose outcome is unknown, after checking the real
+    system. Settles it (succeeded or failed) and lifts any hold it puts on new calls.
+    Approvers only."""
+    if happened is None:
+        _fail("say what you found: --happened or --did-not-happen")
+    if not reason.strip():
+        _fail("--reason is required: what you checked")
+    principal = _principal()
+    with _open(ctx) as harness:
+        with harness.store.read() as tx:
+            executions = tx.action_executions.find(order_by="created_at")
+        execution = _one("action", executions, execution_id)
+        if not yes:
+            typer.echo(f"action     {_labelled(execution.action_name, execution.repeat)}")
+            typer.echo(f"arguments  {_json(execution.redacted_arguments)}")
+            typer.echo(f"state      {_state(execution.state)}")
+            found = "happened" if happened else "did NOT happen"
+            if not typer.confirm(f"record that it {found}, as {principal}?"):
+                _fail("nothing was recorded")
+        command = harness.resolve(execution.id, happened=happened, by=principal, reason=reason,
+                                  channel=Channel.CLI)  # fmt: skip
+    if command.status is not CommandStatus.APPLIED:
+        _fail(command.rejection_reason or "not applied")
+    state = "succeeded" if happened else "failed"
+    typer.echo(f"{execution.action_name} resolved by {principal}: {state}")
+
+
 # --- approvals ------------------------------------------------------------------------------
 
 

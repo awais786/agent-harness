@@ -356,14 +356,15 @@ class Approval(_Model):
         return self
 
 
-_APPROVAL_COMMANDS = (CommandType.APPROVE, CommandType.REJECT)
+_PEOPLE_ONLY_COMMANDS = (CommandType.APPROVE, CommandType.REJECT, CommandType.RESOLVE)
 
 
 class Command(_Model):
     """A management command written by the CLI or API and applied by the gateway (ADR-01).
 
     `target_id` is the approval ID (approve/reject), the run ID (cancel) or the action
-    execution ID (reconcile). `run_id` lets the gateway poll only its own run's commands.
+    execution ID (resolve). `run_id` lets the gateway poll only its own run's commands.
+    A resolve carries the person's answer: `happened`, and `reason` (required).
     """
 
     id: Id = Field(default_factory=new_id)
@@ -375,11 +376,17 @@ class Command(_Model):
     created_at: UtcDatetime = Field(default_factory=utc_now)
     applied_at: UtcDatetime | None = None
     rejection_reason: str | None = None
+    happened: bool | None = None
+    reason: str | None = None
 
     @model_validator(mode="after")
     def _agent_cannot_decide(self) -> Self:
-        if self.type in _APPROVAL_COMMANDS and self.principal.kind is ActorKind.AGENT:
-            raise ValueError("an agent principal can never issue approve/reject commands")
+        if self.type in _PEOPLE_ONLY_COMMANDS and self.principal.kind is ActorKind.AGENT:
+            raise ValueError("an agent principal can never issue approve/reject/resolve commands")
+        if self.type is CommandType.RESOLVE and (
+            self.happened is None or not (self.reason or "").strip()
+        ):
+            raise ValueError("a resolve needs happened and a reason")
         return self
 
 

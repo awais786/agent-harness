@@ -67,7 +67,7 @@ from agentic_harness_core.core.models import (
 )
 from agentic_harness_core.core.policy import PolicyEvaluator, PolicyVerdict
 from agentic_harness_core.core.reconciliation import UNKNOWN_STATES, Reconciliations
-from agentic_harness_core.core.redaction import SecretValues, scrub_object, scrub_text
+from agentic_harness_core.core.redaction import REDACTED, SecretValues, scrub_object, scrub_text
 from agentic_harness_core.core.runs import transition_run
 from agentic_harness_core.core.storage import Store, Transaction
 from agentic_harness_core.core.verification import Verifiers
@@ -334,6 +334,17 @@ class ActionGateway:
                     f"an earlier {definition.name} in this run has an unknown outcome; it must "
                     f"be reconciled before {definition.name} can run again in this run",
                     FailureCategory.UNKNOWN_EXTERNAL_OUTCOME, status=GatewayStatus.OUTCOME_UNKNOWN,
+                )  # fmt: skip
+            held_by = _held_by(tx, registered, validated.model_dump(mode="json"))
+            if held_by is not None:  # the same guard across runs, when the action asks for it
+                return self._refuse(
+                    tx, run, action,
+                    f"held: an earlier {definition.name} ({held_by}) with the same "
+                    f"{', '.join(registered.hold_while_unknown)} has an unknown outcome. Check "
+                    "what happened, then record it with `agent-harness actions resolve "
+                    f"{held_by}`",
+                    FailureCategory.UNKNOWN_EXTERNAL_OUTCOME, status=GatewayStatus.OUTCOME_UNKNOWN,
+                    extra={"held_by": held_by},
                 )  # fmt: skip
             step_seq = len(
                 tx.action_executions.find(where={"run_id": run.id, "action_name": action})
@@ -870,6 +881,29 @@ def _with_verification(answer: GatewayResult, record: Verification) -> GatewayRe
             update={"status": GatewayStatus.FAILED, "error": error, "verification": record.status}
         )
     return answer.model_copy(update={"verification": record.status})
+
+
+def _held_by(tx: Transaction, registered: RegisteredAction, plain: JsonObject) -> str | None:
+    """The earlier call of this action, in any run, that holds this one: its outcome is
+    unknown and it had the same values for every `hold_while_unknown` argument. If its plain
+    arguments were purged, a secret argument counts as the same (fail closed)."""
+    hold = registered.hold_while_unknown
+    if not hold:
+        return None
+    secret = registered.definition.secret_fields
+    for state in UNKNOWN_STATES:
+        for earlier in tx.action_executions.find(
+            where={"action_name": registered.name, "state": state}, order_by="created_at"
+        ):
+            stored = tx.sensitive_arguments.get(action_execution_id=earlier.id)
+            values = stored.arguments if stored is not None else earlier.redacted_arguments
+            if all(
+                values.get(name) == plain.get(name)
+                or (stored is None and name in secret and values.get(name) == REDACTED)
+                for name in hold
+            ):
+                return earlier.id
+    return None
 
 
 def _denied(action: str, reason: str, execution_id: str | None = None) -> GatewayResult:

@@ -8,6 +8,11 @@ The function's signature becomes the action's input schema (Pydantic). Unknown a
 rejected. Mark secret inputs with `Secret` (a string) or `Annotated[T, SECRET]` (any type):
 their values are redacted everywhere except the approver's view (ADR-05).
 
+`hold_while_unknown=("symbol", "side")` holds new calls of the action, from any run, while an
+earlier one with the same values for those arguments has an unknown outcome (ADR-08,
+amended): for applications that start one run per command, where the in-run guard can't see
+the earlier call. A person settles it with `harness.resolve(...)`.
+
 `version` is part of the approval binding (FR-05). Registering a changed input schema under
 an already-stored version is refused, so an approval can never silently cover different
 inputs: bump the version instead.
@@ -73,6 +78,7 @@ class RegisteredAction:
     definition: ActionDefinition
     function: ActionFunction = field(repr=False)
     input_model: type[BaseModel] = field(repr=False)
+    hold_while_unknown: tuple[str, ...] = ()
 
     @property
     def name(self) -> str:
@@ -158,6 +164,7 @@ class ActionRegistry:
         timeout_seconds: float | None = None,
         policy: str | None = None,
         enabled: bool = True,
+        hold_while_unknown: tuple[str, ...] = (),
     ) -> RegisteredAction:
         """Register `function` as an action (see module docstring). Returns the registration.
 
@@ -168,6 +175,12 @@ class ActionRegistry:
         if action_name in self._actions:
             raise ActionRegistrationError(f"action {action_name!r} is already registered")
         model, secrets = _build_input_model(action_name, function)
+        not_parameters = sorted(set(hold_while_unknown) - set(model.model_fields))
+        if not_parameters:
+            raise ActionRegistrationError(
+                f"action {action_name!r}: hold_while_unknown names {not_parameters}, which are "
+                "not its parameters"
+            )
         try:
             definition = ActionDefinition(
                 name=action_name,
@@ -199,7 +212,8 @@ class ActionRegistry:
                 definition = definition.model_copy(update={"enabled": stored.enabled})
                 tx.action_definitions.update(definition)
 
-        action = RegisteredAction(definition=definition, function=function, input_model=model)
+        action = RegisteredAction(definition=definition, function=function, input_model=model,
+                                  hold_while_unknown=tuple(hold_while_unknown))  # fmt: skip
         self._actions[action_name] = action
         return action
 

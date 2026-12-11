@@ -44,6 +44,7 @@ from agentic_harness_core.core.models import (
     ActionExecution,
     Agent,
     Budget,
+    Command,
     JsonObject,
     Policy,
     Principal,
@@ -202,6 +203,13 @@ class Harness:
         given). At startup: `harness.recover(agent=...)`, then `reconcile_all(agent=...)`."""
         return await self.reconciliations.reconcile_all(agent=agent)
 
+    def resolve(self, execution_id: str, *, happened: bool, by: str, reason: str) -> Command:
+        """A person (an approver) records what happened to an unknown outcome, after checking
+        the external system: SUCCEEDED if `happened`, else FAILED. Lifts a
+        `hold_while_unknown` hold. Returns the command, APPLIED or REJECTED with the reason."""
+        return self.commands.resolve(execution_id, happened=happened, principal_id=by,
+                                     reason=reason)  # fmt: skip
+
     def recover(self, *, agent: str | None = None) -> list[ActionExecution]:
         """After a crash: mark actions left EXECUTING (of `agent`'s runs, if given) as
         REQUIRES_RECONCILIATION, and their runs RECOVERY_REQUIRED (ADR-08). They are never
@@ -315,6 +323,7 @@ class Harness:
         timeout_seconds: float | None = None,
         policy: str | None = None,
         enabled: bool = True,
+        hold_while_unknown: tuple[str, ...] = (),
     ) -> Callable[[F], F]:
         """Decorator registering an async function as an action (see `core.actions`).
 
@@ -330,6 +339,7 @@ class Harness:
                 timeout_seconds=timeout_seconds,
                 policy=policy,
                 enabled=enabled,
+                hold_while_unknown=hold_while_unknown,
             )
             return function
 

@@ -13,6 +13,7 @@ import sqlite3
 import subprocess
 import sys
 import textwrap
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -77,7 +78,7 @@ def one_run(harness: Harness, arguments: dict[str, object], agent: str = "trader
 
 
 @pytest.fixture
-def setup(tmp_path: Path) -> tuple[Harness, Broker]:
+def setup(tmp_path: Path) -> Iterator[tuple[Harness, Broker]]:
     harness, broker = build(tmp_path / "h.db")
     yield harness, broker
     harness.close()
@@ -344,7 +345,8 @@ def test_a_matching_call_still_running_in_another_run_holds(setup: tuple[Harness
     async def slow(**arguments: object) -> dict[str, object]:
         started.set()
         await release.wait()
-        return await real(**arguments)
+        result: dict[str, object] = await real(**arguments)
+        return result
 
     harness.actions.get("place_order").function = slow
 

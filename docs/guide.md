@@ -128,6 +128,7 @@ Add the others when you hit the problem they solve:
 
 | Add | When |
 |---|---|
+| `hold_while_unknown=(...)` | A call can time out after the other side may have acted, and the next call with the same values must wait until a person settles the first (`agent-harness actions resolve`). |
 | Approvals (`PolicyOutcome.REQUIRE_APPROVAL`) | A person must say yes to some calls, **and** the agent runs as a different OS user from the approvers (see the README's limits). |
 | `idempotency_key` / `repeat` | The same request may arrive twice and must happen once (a retried webhook, an agent that repeats itself). |
 | Verification, reconcilers | You must check the real system afterwards, or settle unknown outcomes automatically. |

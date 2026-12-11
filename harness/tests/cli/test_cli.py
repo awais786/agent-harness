@@ -282,7 +282,7 @@ def test_actions_resolve_needs_an_answer_and_a_reason(
 
 def test_only_an_approver_may_resolve(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     harness, execution_id = unknown_order(configure(project))
-    monkeypatch.setattr("getpass.getuser", lambda: "mallory")
+    monkeypatch.setattr(cli_main, "_os_account", lambda: "mallory")
     code, out = cli("actions", "resolve", execution_id, "--happened", "--reason", "x", "--yes")
     assert code != 0 and "mallory is not an approver" in out
     harness.close()

@@ -11,7 +11,7 @@ from agentic_harness_core.core.failures import ExternalServiceError, OutcomeUnkn
 from agentic_harness_core.core.gateway import GatewayResult, current_idempotency_key
 from agentic_harness_core.core.harness import Harness, RunContext
 from agentic_harness_core.core.models import ArgumentLimit, Policy
-from agentic_harness_core.core.policy import PolicyVerdict, StaticPolicy
+from agentic_harness_core.core.policy import PolicyVerdict
 from agentic_harness_core.core.reconciliation import ReconcileRequest, Reconciliation
 from agentic_harness_core.core.verification import VerificationResult, VerifyRequest
 
@@ -31,7 +31,6 @@ __all__ = [
     "Reconciliation",
     "RunContext",
     "Secret",
-    "StaticPolicy",
     "VerificationResult",
     "VerifyRequest",
     "__version__",

@@ -10,7 +10,7 @@ from agentic_harness_core.core.config import ConfigError
 from agentic_harness_core.core.enums import PolicyOutcome
 from agentic_harness_core.core.gateway import GatewayResult
 from agentic_harness_core.core.models import ArgumentLimit, Policy
-from agentic_harness_core.core.policy import PolicyVerdict, StaticPolicy
+from agentic_harness_core.core.policy import PolicyVerdict
 
 HARNESS = Path(__file__).parents[1]
 
@@ -25,7 +25,6 @@ def test_the_main_names_import_from_the_top_level() -> None:
         "PolicyOutcome": PolicyOutcome,
         "PolicyVerdict": PolicyVerdict,
         "Secret": Secret,
-        "StaticPolicy": StaticPolicy,
     }
     for name, obj in expected.items():
         assert getattr(agentic_harness_core, name) is obj, name

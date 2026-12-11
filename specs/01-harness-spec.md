@@ -81,7 +81,7 @@ agentic_harness_core/
 │                 # MUST NOT import LLM, framework or web packages
 ├── connectors/
 │   ├── tool_schema.py # export actions as Anthropic/OpenAI tools + dispatcher  built
-│   ├── mcp/           # MCP server exposing registered actions                 planned
+│   ├── mcp_server.py  # MCP server exposing registered actions (stdio)        built; HTTP planned
 │   ├── claude_sdk/    # Claude Agent SDK connector       [extra: claude]       planned
 │   └── claude_code/   # hook configs + MCP for business actions                planned
 ├── server/       # FastAPI Management API + SSE         [extra: server]       planned (v0.2)
@@ -328,7 +328,7 @@ async with harness.run(agent="demo-agent") as run:
     direct = await run.call("transfer_money", {"amount": 5}, idempotency_key="inv-1")
 ```
 
-Planned: `harness.mcp_server().run()` (MCP connector).
+MCP connector (H-23): `harness.mcp_server(agent=...).run()` serves the enabled actions as MCP tools over stdio. One MCP session is one run (started on connect, ended on disconnect); the agent is fixed by the server, never by the client; the client sends no idempotency key. Results use the tool-schema connector's JSON; anything but `succeeded` is an error result. HTTP is planned.
 
 ## 10. Technology
 

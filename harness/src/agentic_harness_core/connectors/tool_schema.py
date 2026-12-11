@@ -52,14 +52,19 @@ def anthropic_tools(harness: Harness) -> list[dict[str, Any]]:
     ]
 
 
-def _content(result: GatewayResult) -> str:
-    """What the model sees: the status plus the result or the error. Never the arguments."""
+def _body(result: GatewayResult) -> dict[str, Any]:
+    """What the model sees: the status plus the result or the error. Never the arguments.
+    Shared with the MCP server connector, so the two always answer alike."""
     body: dict[str, Any] = {"status": result.status.value}
     if result.result is not None:
         body["result"] = result.result
     if result.error is not None:
         body["error"] = result.error.model_dump(mode="json")
-    return json.dumps(body)
+    return body
+
+
+def _content(result: GatewayResult) -> str:
+    return json.dumps(_body(result))
 
 
 def _unparseable(action: str, why: str) -> GatewayResult:

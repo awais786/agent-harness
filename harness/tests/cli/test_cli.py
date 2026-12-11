@@ -534,7 +534,6 @@ def test_the_principal_is_the_os_account_not_an_environment_variable(
     """#119: whoever starts the process sets USER and LOGNAME, so they can't name the approver."""
     import pwd
 
-
     real = pwd.getpwuid(os.getuid()).pw_name
     for name in ("LOGNAME", "USER", "LNAME", "USERNAME"):
         monkeypatch.setenv(name, "someone-else")
@@ -545,7 +544,6 @@ def test_an_os_account_without_a_name_cannot_approve(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import pwd
-
 
     def no_name(uid: int) -> pwd.struct_passwd:
         raise KeyError(uid)

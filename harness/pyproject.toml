@@ -20,6 +20,9 @@ classifiers = [
     "Typing :: Typed",
 ]
 
+[project.optional-dependencies]
+mcp = ["mcp>=2.3,<3"]  # the MCP server connector: harness.mcp_server(...)
+
 [project.scripts]
 agent-harness = "agentic_harness_core.cli:main"
 
@@ -28,6 +31,7 @@ Repository = "https://github.com/awais786/agent-harness"
 
 [dependency-groups]
 dev = [
+    "mcp>=2.3,<3",
     "mypy>=1.13",
     "pytest>=8.3",
     "pytest-cov>=6.0",

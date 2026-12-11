@@ -105,7 +105,7 @@ It is not an LLM, an agent framework or a hosted service. It works with any mode
 - **Approvals are made with the `agent-harness` command** by the OS user on the agent's machine, and nobody is notified.
 - **Run the agent as a different OS user from the approvers**, or it can approve its own requests ([ADR-06](docs/decisions/ADR-06-principals-approval-authentication.md)).
 - **Only routed calls are controlled:** close any other route the agent has to the same system.
-- **Python 3.12+, async API**, and no connectors yet.
+- **Python 3.12+, async API.** Connectors: tool schemas for raw model loops, and an MCP server over stdio (`harness.mcp_server(...)`, see the [guide](docs/guide.md#any-mcp-client-claude-code-claude-desktop-agent-sdk)).
 
 ## What's in this repo
 
@@ -132,6 +132,7 @@ Where to read next:
 cd harness && uv sync
 uv run python examples/bank_agent_demo.py        # scripted agent, no API key needed
 uv run python examples/openai_bank_agent.py      # a real model: set OPENAI_API_KEY first
+uv run python examples/mcp_server.py WORKDIR       # the bank as MCP tools, for Claude Code (see its docstring)
 uv run python examples/flight_booking/challenge.py  # 15 challenges: double booking, fare change,
                                                     # charged-then-timeout, kill -9, two agents racing,
                                                     # repeat=2 after a rejection
@@ -139,7 +140,7 @@ uv run python examples/flight_booking/challenge.py  # 15 challenges: double book
 
 ## Not built yet
 
-- **Connectors:** MCP server ([#32](../../issues/32)), Claude Agent SDK ([#33](../../issues/33)), Claude Code hook ([#34](../../issues/34)), and example agents on them ([#35](../../issues/35), [#36](../../issues/36)).
+- **Connectors:** MCP over HTTP (stdio is built), Claude Agent SDK ([#33](../../issues/33)), Claude Code hook ([#34](../../issues/34)), and example agents on them ([#35](../../issues/35), [#36](../../issues/36)).
 - **Cumulative limits:** totals across calls ("at most 2,000 per trip"). Today a rule sees one call ([#103](../../issues/103)).
 - **Reliability suite** ([#30](../../issues/30)), richer simulated services ([#29](../../issues/29)), and evals with real models ([#104](../../issues/104)).
 - **Release:** v0.1-alpha notes ([#38](../../issues/38)); PyPI after two real agents use it. The server API and dashboard ([#39](../../issues/39) to [#57](../../issues/57)) are to be rescoped.

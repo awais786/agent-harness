@@ -354,6 +354,38 @@ async def comment_exists(request: VerifyRequest) -> VerificationResult:
 
 A failed check turns the answer into `failed` (category `verification`). `harness.display_status(id)` and `agent-harness actions list` show verified, executed, failed, unknown, waiting, blocked or cancelled.
 
+## Any MCP client (Claude Code, Claude Desktop, Agent SDK)
+
+Serve your actions as MCP tools. The functions stay in your server process; the agent only sees tools, and every call goes through the gateway.
+
+```bash
+pip install "agentic-harness-core[mcp]"
+```
+
+```python
+# server.py
+from agentic_harness_core import Harness
+
+harness = Harness.from_config("harness.yaml")
+# ... @harness.action() functions and harness.add_policy(...) rules, as above ...
+
+if __name__ == "__main__":
+    harness.mcp_server(agent="claude-code").run()   # stdio; the agent must be in harness.yaml
+```
+
+```bash
+claude mcp add bank -- uv run python /path/to/server.py
+```
+
+- **One MCP session is one run.** It starts when the client connects and is completed when it disconnects, so budgets and the unknown-outcome guard cover the whole conversation, and `runs inspect` shows it in order. `agent-harness runs cancel ID` stops it: later calls are denied.
+- **The server decides who the agent is**, never the client. The client sends no key or `repeat`: each tool call gets its own derived key.
+- **What the model gets back** is the same JSON as the tool-schema connector (`status`, plus `result` or `error`, never the arguments). Anything but `succeeded` is marked as an error result, so the model can read the reason and adjust.
+- **Approvals block** until decided. Raise the client's tool timeout above `approval_timeout_seconds`, or it gives up while you decide (Claude Code: `MCP_TOOL_TIMEOUT=600000 claude`, in milliseconds). If the client cancels a waiting call, it never runs.
+- **After a crash**, call `harness.recover(agent="claude-code")` before `.run()`, but only when one server uses the database: two Claude Code windows each start their own server, and recovering in one would expire the other's waiting approval.
+- **Only these tools are controlled.** The client's own tools (Claude Code's Bash, Edit, web access) don't go through the harness; a `PreToolUse` hook for those is planned (#34).
+
+A complete one: `examples/mcp_server.py` (a pretend bank; its docstring has the `claude mcp add` line and the approval commands).
+
 ## Budgets
 
 ```python

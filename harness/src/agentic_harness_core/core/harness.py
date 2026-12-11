@@ -19,7 +19,7 @@ import logging
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Self
+from typing import TYPE_CHECKING, Self
 
 from agentic_harness_core.core.actions import ActionFunction, ActionRegistry
 from agentic_harness_core.core.approvals import ApprovalManager
@@ -62,6 +62,9 @@ from agentic_harness_core.core.runs import TERMINAL_RUN_STATES, transition_run
 from agentic_harness_core.core.status import display_status
 from agentic_harness_core.core.storage import Store
 from agentic_harness_core.core.verification import Verifier, Verifiers
+
+if TYPE_CHECKING:  # the connector imports mcp; core never does at runtime
+    from agentic_harness_core.connectors.mcp_server import McpServer
 
 __all__ = ["HARNESS_ACTOR", "Harness", "RunContext"]
 
@@ -334,6 +337,20 @@ class Harness:
             return function
 
         return decorator
+
+    # --- connectors ------------------------------------------------------------------
+
+    def mcp_server(self, agent: str, *, name: str | None = None) -> "McpServer":
+        """An MCP server exposing the registered actions as tools, as the named agent (H-23):
+        `harness.mcp_server(agent="claude-code").run()` serves stdio. One MCP session is one
+        run. Needs the `mcp` extra; core itself never imports `mcp`."""
+        try:
+            from agentic_harness_core.connectors.mcp_server import McpServer
+        except ImportError as exc:
+            raise ImportError(
+                'the MCP server needs the mcp extra: pip install "agentic-harness-core[mcp]"'
+            ) from exc
+        return McpServer(self, agent=agent, name=name)
 
     # --- runs ------------------------------------------------------------------------
 

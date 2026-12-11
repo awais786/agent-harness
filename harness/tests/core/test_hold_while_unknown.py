@@ -18,10 +18,17 @@ from pathlib import Path
 import pytest
 
 from agentic_harness_core import Harness, OutcomeUnknownError, Secret
-from agentic_harness_core.core.enums import ActionState, CommandStatus, EventType, RunState
+from agentic_harness_core.core.enums import (
+    ActionState,
+    Channel,
+    CommandStatus,
+    EventType,
+    FailureCategory,
+    RunState,
+)
 from agentic_harness_core.core.errors import ActionRegistrationError, HarnessError
 from agentic_harness_core.core.gateway import GatewayResult, GatewayStatus
-from agentic_harness_core.core.models import Policy
+from agentic_harness_core.core.models import ArgumentLimit, Policy
 
 
 class Broker:
@@ -298,3 +305,150 @@ def test_resolving_twice_applies_once(setup: tuple[Harness, Broker]) -> None:
     )
     second = harness.resolve(held_by, happened=False, by="alice", reason="changed my mind")
     assert second.status is CommandStatus.REJECTED
+
+
+# --- review fixes (#118) -------------------------------------------------------------------
+
+
+def test_a_call_cut_off_while_executing_holds_without_recover_and_can_be_resolved(
+    tmp_path: Path,
+) -> None:
+    db = tmp_path / "h.db"
+    script = tmp_path / "trader.py"
+    script.write_text(CRASHING_TRADER)
+    done = subprocess.run([sys.executable, str(script), str(db)], check=False, timeout=60)  # noqa: S603 - our own script
+    assert done.returncode == 17
+    harness, broker = build(db)
+    try:
+        with harness.store.read() as tx:  # nobody called recover(): it is still EXECUTING
+            [stuck] = tx.action_executions.find(where={"state": ActionState.EXECUTING})
+        result = one_run(harness, order())
+        assert result.status is GatewayStatus.OUTCOME_UNKNOWN and broker.sent == []
+        assert result.error is not None and stuck.id in result.error.message
+
+        command = harness.resolve(
+            stuck.id, happened=False, by="alice", reason="not in the order book"
+        )
+        assert command.status is CommandStatus.APPLIED
+        assert one_run(harness, order()).status is GatewayStatus.SUCCEEDED
+    finally:
+        harness.close()
+
+
+def test_a_matching_call_still_running_in_another_run_holds(setup: tuple[Harness, Broker]) -> None:
+    harness, broker = setup
+    release = asyncio.Event()
+    started = asyncio.Event()
+    real = harness.actions.get("place_order").function
+
+    async def slow(**arguments: object) -> dict[str, object]:
+        started.set()
+        await release.wait()
+        return await real(**arguments)
+
+    harness.actions.get("place_order").function = slow
+
+    async def main() -> tuple[GatewayResult, GatewayResult]:
+        async def first() -> GatewayResult:
+            async with harness.run(agent="trader") as run:
+                return await run.call("place_order", order())
+
+        task = asyncio.create_task(first())
+        await started.wait()
+        async with harness.run(agent="trader") as run:
+            second = await asyncio.wait_for(run.call("place_order", order()), 5)
+        release.set()
+        return await task, second
+
+    first_result, second = asyncio.run(main())
+    assert first_result.status is GatewayStatus.SUCCEEDED
+    assert second.status is GatewayStatus.OUTCOME_UNKNOWN and len(broker.sent) == 1
+
+
+def test_the_hold_is_checked_again_when_an_approval_arrives(tmp_path: Path) -> None:
+    harness, broker = build(tmp_path / "h.db")
+    harness.add_policy(Policy(name="big", action="place_order",
+                              limits=(ArgumentLimit(argument="quantity", max=5),)))  # fmt: skip
+    harness.gateway.approval_poll_seconds = 0.01
+
+    async def main() -> GatewayResult:
+        async def big() -> GatewayResult:
+            async with harness.run(agent="trader") as run:
+                return await run.call("place_order", order(quantity=10))
+
+        task = asyncio.create_task(big())
+        while not harness.approvals.pending():  # noqa: ASYNC110 - polls the database
+            await asyncio.sleep(0.01)
+        broker.silent = True  # meanwhile, a matching order in another run goes unknown
+        async with harness.run(agent="trader") as run:
+            assert (await run.call("place_order", order())).status is GatewayStatus.OUTCOME_UNKNOWN
+        broker.silent = False
+        [approval] = harness.approvals.pending()
+        harness.commands.decide(approval.id, "approve", "alice")
+        return await asyncio.wait_for(task, 5)
+
+    try:
+        result = asyncio.run(main())
+        assert result.status is GatewayStatus.OUTCOME_UNKNOWN
+        assert result.error is not None and "held" in result.error.message
+        assert broker.sent == [("HBL", "BUY", 1)]  # the approved order never ran
+    finally:
+        harness.close()
+
+
+def test_resolving_as_happened_clears_the_unknown_outcomes_error(
+    setup: tuple[Harness, Broker],
+) -> None:
+    harness, broker = setup
+    held_by = unknown_one(harness, broker)
+    harness.resolve(held_by, happened=True, by="alice", reason="seen")
+    with harness.store.read() as tx:
+        execution = tx.action_executions.get(id=held_by)
+    assert execution is not None and execution.state is ActionState.SUCCEEDED
+    assert execution.failure_category is None and execution.failure_message is None
+    assert execution.result == {"resolved_by": "alice"}
+
+
+def test_resolving_as_did_not_happen_says_so_in_its_category(setup: tuple[Harness, Broker]) -> None:
+    harness, broker = setup
+    held_by = unknown_one(harness, broker)
+    harness.resolve(held_by, happened=False, by="alice", reason="not there")
+    with harness.store.read() as tx:
+        execution = tx.action_executions.get(id=held_by)
+    assert execution is not None and execution.failure_category is FailureCategory.ACTION_FAILURE
+
+
+def test_a_secret_typed_into_the_reason_is_redacted(setup: tuple[Harness, Broker]) -> None:
+    harness, broker = setup
+    held_by = unknown_one(harness, broker)
+    harness.resolve(held_by, happened=False, by="alice", reason="not in the order book of A-1")
+    with harness.store.read() as tx:
+        execution = tx.action_executions.get(id=held_by)
+        assert execution is not None
+        events = tx.events.list_for_run(execution.run_id)
+        [command] = [c for c in tx.commands.find() if c.target_id == held_by]
+    stored = [execution.failure_message or "", command.reason or ""]
+    stored += [str(e.payload) for e in events]
+    assert not any("A-1" in text for text in stored)
+    assert "not in the order book of ***" in (execution.failure_message or "")
+
+
+def test_a_resolve_from_code_names_no_channel_unless_given(setup: tuple[Harness, Broker]) -> None:
+    harness, broker = setup
+    first = unknown_one(harness, broker)
+    assert harness.resolve(first, happened=True, by="alice", reason="x").principal.channel is None
+    second = unknown_one(harness, broker, order(symbol="OGDC"))
+    command = harness.resolve(second, happened=True, by="alice", reason="x", channel=Channel.API)
+    assert command.principal.channel is Channel.API
+
+
+def test_a_single_name_must_be_given_as_a_tuple(tmp_path: Path) -> None:
+    harness = Harness.sqlite(tmp_path / "h.db")
+    try:
+        with pytest.raises(ActionRegistrationError, match="a tuple of names"):
+
+            @harness.action(hold_while_unknown="x")  # type: ignore[arg-type]
+            async def act(x: int) -> dict[str, object]:
+                return {}
+    finally:
+        harness.close()

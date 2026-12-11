@@ -30,7 +30,7 @@ from agentic_harness_core.core.config import (
     load_layered_config,
     storage_path,
 )
-from agentic_harness_core.core.enums import ActorKind, DisplayStatus, EventType, RunState
+from agentic_harness_core.core.enums import ActorKind, Channel, DisplayStatus, EventType, RunState
 from agentic_harness_core.core.errors import (
     AgentDisabledError,
     AgentNotFoundError,
@@ -203,12 +203,15 @@ class Harness:
         given). At startup: `harness.recover(agent=...)`, then `reconcile_all(agent=...)`."""
         return await self.reconciliations.reconcile_all(agent=agent)
 
-    def resolve(self, execution_id: str, *, happened: bool, by: str, reason: str) -> Command:
+    def resolve(
+        self, execution_id: str, *, happened: bool, by: str, reason: str,
+        channel: Channel | None = None,
+    ) -> Command:  # fmt: skip
         """A person (an approver) records what happened to an unknown outcome, after checking
         the external system: SUCCEEDED if `happened`, else FAILED. Lifts a
         `hold_while_unknown` hold. Returns the command, APPLIED or REJECTED with the reason."""
         return self.commands.resolve(execution_id, happened=happened, principal_id=by,
-                                     reason=reason)  # fmt: skip
+                                     reason=reason, channel=channel)  # fmt: skip
 
     def recover(self, *, agent: str | None = None) -> list[ActionExecution]:
         """After a crash: mark actions left EXECUTING (of `agent`'s runs, if given) as

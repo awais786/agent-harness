@@ -175,6 +175,11 @@ class ActionRegistry:
         if action_name in self._actions:
             raise ActionRegistrationError(f"action {action_name!r} is already registered")
         model, secrets = _build_input_model(action_name, function)
+        if isinstance(hold_while_unknown, str):
+            raise ActionRegistrationError(
+                f"action {action_name!r}: hold_while_unknown takes a tuple of names, e.g. "
+                f"({hold_while_unknown!r},)"
+            )
         not_parameters = sorted(set(hold_while_unknown) - set(model.model_fields))
         if not_parameters:
             raise ActionRegistrationError(

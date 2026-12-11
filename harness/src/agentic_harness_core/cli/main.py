@@ -384,7 +384,8 @@ def actions_resolve(
             found = "happened" if happened else "did NOT happen"
             if not typer.confirm(f"record that it {found}, as {principal}?"):
                 _fail("nothing was recorded")
-        command = harness.resolve(execution.id, happened=happened, by=principal, reason=reason)
+        command = harness.resolve(execution.id, happened=happened, by=principal, reason=reason,
+                                  channel=Channel.CLI)  # fmt: skip
     if command.status is not CommandStatus.APPLIED:
         _fail(command.rejection_reason or "not applied")
     state = "succeeded" if happened else "failed"

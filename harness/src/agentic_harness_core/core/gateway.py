@@ -338,11 +338,7 @@ class ActionGateway:
             held_by = _held_by(tx, registered, validated.model_dump(mode="json"))
             if held_by is not None:  # the same guard across runs, when the action asks for it
                 return self._refuse(
-                    tx, run, action,
-                    f"held: an earlier {definition.name} ({held_by}) with the same "
-                    f"{', '.join(registered.hold_while_unknown)} has an unknown outcome. Check "
-                    "what happened, then record it with `agent-harness actions resolve "
-                    f"{held_by}`",
+                    tx, run, action, _held_message(registered, held_by),
                     FailureCategory.UNKNOWN_EXTERNAL_OUTCOME, status=GatewayStatus.OUTCOME_UNKNOWN,
                     extra={"held_by": held_by},
                 )  # fmt: skip
@@ -547,6 +543,11 @@ class ActionGateway:
                 return cancel(
                     run, FailureCategory.AUTHORIZATION, "approval failed verification: not executed"
                 )
+            held_by = _held_by(tx, waiting.registered, waiting.arguments, exclude=execution.id)
+            if held_by is not None:  # a matching call went unknown while this one waited
+                message = _held_message(waiting.registered, held_by)
+                refused = cancel(run, FailureCategory.UNKNOWN_EXTERNAL_OUTCOME, message)
+                return refused.model_copy(update={"status": GatewayStatus.OUTCOME_UNKNOWN})
             breach = charge_execution(tx, run)
             if breach is not None:
                 record_breach(tx, run, breach, actor=HARNESS_ACTOR,
@@ -883,18 +884,38 @@ def _with_verification(answer: GatewayResult, record: Verification) -> GatewayRe
     return answer.model_copy(update={"verification": record.status})
 
 
-def _held_by(tx: Transaction, registered: RegisteredAction, plain: JsonObject) -> str | None:
-    """The earlier call of this action, in any run, that holds this one: its outcome is
-    unknown and it had the same values for every `hold_while_unknown` argument. If its plain
-    arguments were purged, a secret argument counts as the same (fail closed)."""
+_HOLDING = (ActionState.AUTHORIZED, ActionState.EXECUTING, *UNKNOWN_STATES)
+"""States of a call that may have reached, or may still reach, the external system: it is
+about to be sent, still running (or cut off before `recover()`), or its outcome is unknown."""
+
+
+def _held_message(registered: RegisteredAction, held_by: str) -> str:
+    return (
+        f"held: an earlier {registered.name} ({held_by}) with the same "
+        f"{', '.join(registered.hold_while_unknown)} is still running or has an unknown "
+        "outcome. Check what happened, then record it with `agent-harness actions resolve "
+        f"{held_by}`"
+    )
+
+
+def _held_by(
+    tx: Transaction, registered: RegisteredAction, plain: Mapping[str, object],
+    *, exclude: str | None = None,
+) -> str | None:  # fmt: skip
+    """The earlier call of this action, in any run, that holds this one: it may still be
+    sending or its outcome is unknown (`_HOLDING`), and it had the same values for every
+    `hold_while_unknown` argument. If its plain arguments were purged, a secret argument
+    counts as the same (fail closed)."""
     hold = registered.hold_while_unknown
     if not hold:
         return None
     secret = registered.definition.secret_fields
-    for state in UNKNOWN_STATES:
+    for state in _HOLDING:
         for earlier in tx.action_executions.find(
             where={"action_name": registered.name, "state": state}, order_by="created_at"
         ):
+            if earlier.id == exclude:
+                continue
             stored = tx.sensitive_arguments.get(action_execution_id=earlier.id)
             values = stored.arguments if stored is not None else earlier.redacted_arguments
             if all(

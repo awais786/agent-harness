@@ -346,14 +346,14 @@ At startup, after a crash: `harness.recover(agent="payments-bot")`, then `await 
 async def place_order(symbol: str, side: str, quantity: int, account: Secret) -> dict: ...
 ```
 
-While an earlier `place_order` with the same symbol, side and account is unknown, a new one is refused in any run (`outcome_unknown`, naming the earlier call); quantity doesn't matter. Without a reconciler, a person checks the real system and records the answer, which settles the call and lifts the hold:
+While an earlier `place_order` with the same symbol, side and account is still running or unknown, a new one is refused in any run (`outcome_unknown`, naming the earlier call); quantity doesn't matter. A call cut off by a crash holds too, even before `recover()`. The hold is checked again when an approval arrives. Without a reconciler, a person checks the real system and records the answer, which settles the call and lifts the hold:
 
 ```bash
 agent-harness actions resolve ID --happened --reason "in the broker's order book"
 agent-harness actions resolve ID --did-not-happen --reason "not in the order book"
 ```
 
-Only an approver may resolve, only an unknown outcome, only once. In code: `harness.resolve(id, happened=..., by=..., reason=...)`.
+Only an approver may resolve, only an unknown outcome or a call left running by a dead process, only once. Secret argument values typed into the reason are redacted. In code: `harness.resolve(id, happened=..., by=..., reason=...)`.
 
 **Verification.** "Done" is a claim. A verifier checks the real system right after the action succeeds:
 

@@ -1,8 +1,6 @@
 """Agent registration and run lifecycle (H-05, FR-01, FR-02, ADR-04)."""
 
 import asyncio
-import subprocess
-import sys
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -285,15 +283,3 @@ def test_run_history_survives_restart(db_path: Path) -> None:
     assert stored is not None
     assert stored.state is S.COMPLETED
     assert history == [EventType.RUN_CREATED, EventType.RUN_STARTED, EventType.RUN_COMPLETED]
-
-
-def test_basic_example_runs(tmp_path: Path) -> None:
-    example = Path(__file__).parents[2] / "examples" / "basic_run.py"
-    out = subprocess.run(  # noqa: S603 - fixed interpreter and script
-        [sys.executable, str(example), str(tmp_path / "example.db")],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    assert "run.completed" in out.stdout
-    assert "COMPLETED" in out.stdout

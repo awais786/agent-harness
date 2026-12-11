@@ -1,7 +1,7 @@
 # Agent Harness — Part 2: Dashboard Specification
 
 **Version:** 0.1 (revised)
-**Status:** Implementation specification
+**Status:** Parked. Not built; the server API and dashboard (#39 to #57) are to be rescoped before any work starts.
 **Frontend:** React + TypeScript · **Backend:** Agent Harness Management API (Part 1, `agentic-harness-core[server]`)
 **Communication:** REST + Server-Sent Events (SSE)
 
